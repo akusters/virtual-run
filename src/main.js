@@ -118,10 +118,15 @@ $('map').onclick = async () => {
   if (b.status === 'fulfilled' && !target.map) { target.map = b.value; world.setMap(target.map); }
   const got = [], missing = [];
   if (target.terrain) got.push(`real hills${target.terrain.hasWater ? ' and water' : ''}`); else missing.push(`hills and water (${a.reason.message})`);
-  if (target.map) got.push(`${target.map.buildings.length} buildings and ${target.map.roads.length} roads${target.map.golf.length ? ', a golf course' : ''}`); else missing.push(`buildings and roads (${b.reason.message})`);
+  if (target.map) got.push(`${target.map.buildings.length} buildings and ${target.map.roads.length} roads${extras(target.map)}`); else missing.push(`buildings and roads (${b.reason.message})`);
   $('routeNote').textContent = `${got.length ? `Added ${got.join(', ')}. ` : ''}${missing.length ? `Could not load ${missing.join(' or ')}. Tap again to retry.` : ''}`.trim();
   $('map').disabled = !missing.length;
 };
+
+function extras(map) {
+  const has = (k) => map.areas.some((s) => s.kind === k), list = [has('course') && 'a golf course', has('beach') && 'beach', has('park') && 'parks', map.piers.length && 'piers and breakwaters', map.paths.length && 'paths', map.trees.length && `${map.trees.length} mapped trees`].filter(Boolean);
+  return list.length ? `, plus ${list.join(', ')}` : '';
+}
 
 function showWorld() {
   world.load(route, unit, route.terrain);

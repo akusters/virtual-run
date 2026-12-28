@@ -122,6 +122,12 @@ describe('terrain', () => {
     const l = findWater(h, w, 30);
     expect(l[50 * w + 60]).toBeCloseTo(176.7, 3); expect(l[50 * w + 95]).toBeCloseTo(176.7, 3); expect(l[50 * w + 20]).toBeNaN();
   });
+  it('does not mistake a level neighbourhood for water, but keeps a lower pool of the river', () => {
+    const block = (v) => h.map((q, i) => { const x = i % w, y = Math.floor(i / w); return x > 5 && x < 25 && y > 20 && y < 60 ? v : q; }), at = 40 * w + 15;
+    expect(findWater(block(189), w, 30)[at]).toBeNaN(); expect(findWater(block(189), w, 30)[at + 45]).toBeCloseTo(176.7, 3);
+    expect(findWater(block(174), w, 30)[at]).toBe(174);
+    expect(findWater(block(189).map((v) => (v === h[at + 45] ? 200 + Math.random() : v)), w, 30)[at]).toBeNaN();
+  });
   it('ignores small flat patches', () => {
     const f = h.map((_, i) => 200 + Math.sin(i * 1.7)); for (let y = 10; y < 20; y++) for (let x = 10; x < 20; x++) f[y * w + x] = 200;
     expect(findWater(f, w, 14).every(Number.isNaN)).toBe(true);
@@ -142,7 +148,7 @@ describe('landmarks and golf', () => {
       { type: 'way', tags: { man_made: 'lighthouse', building: 'yes', height: '33 m' }, geometry: sq },
       { type: 'node', tags: { man_made: 'lighthouse' }, lat: 5, lon: 5 },
     ] }, (p) => ({ x: p.lon, z: p.lat }));
-    expect(r.golf.map((s) => s.kind)).toEqual(['green', 'course']); expect(r.woods).toEqual([]); expect(r.buildings).toEqual([]);
+    expect(r.areas.map((s) => s.kind)).toEqual(['green', 'course']); expect(r.woods).toEqual([]); expect(r.buildings).toEqual([]);
     expect(r.lighthouses[0]).toEqual({ x: 3, z: 2, height: 33 }); expect(r.lighthouses.length).toBe(2);
   });
 });
@@ -169,5 +175,18 @@ describe('other people', () => {
     for (const dir of [1, -1]) for (const type of ['runner', 'runners', 'dogwalk', 'dogrun', 'couple', 'olderCouple', 'cyclist', 'cyclists', 'family', 'walker', 'team']) expect(seen[dir]).toContain(type);
     expect(looks.female.size).toBe(2); expect(looks.age.size).toBe(4); expect(looks.skin.size).toBeGreaterThan(6);
     expect(active / steps).toBeGreaterThan(8); expect(hits).toBe(0);
+  });
+});
+
+describe('shore and park features', () => {
+  it('sorts paths, piers, areas, barriers and trees', () => {
+    const line = [[0, 0], [0, 20]].map(([lat, lon]) => ({ lat, lon })), ring = [[0, 0], [0, 9], [9, 9], [0, 0]].map(([lat, lon]) => ({ lat, lon })), way = (tags, geometry) => ({ type: 'way', tags, geometry });
+    const r = parseOSM({ elements: [way({ highway: 'footway' }, line), way({ highway: 'footway', footway: 'crossing' }, line), way({ highway: 'residential' }, line), way({ man_made: 'pier' }, line), way({ man_made: 'breakwater' }, ring),
+      way({ natural: 'beach' }, ring), way({ leisure: 'park' }, ring), way({ amenity: 'parking' }, ring), way({ leisure: 'park' }, line), way({ barrier: 'hedge' }, line), way({ natural: 'tree_row' }, line), way({ natural: 'water' }, ring),
+      { type: 'node', tags: { natural: 'tree', leaf_type: 'needleleaved' }, lat: 1, lon: 2 }, { type: 'node', tags: { amenity: 'bench' }, lat: 1, lon: 2 }] }, (p) => ({ x: p.lon, z: p.lat }));
+    expect([r.paths.length, r.roads.length, r.water.length, r.woods.length, r.benches.length, r.barriers.length]).toEqual([1, 1, 1, 0, 1, 1]);
+    expect(r.piers.map((p) => [p.kind, p.closed])).toEqual([['pier', false], ['rocks', true]]);
+    expect(r.areas.map((a) => a.kind)).toEqual(['beach', 'park', 'parking']);
+    expect(r.trees.length).toBe(4); expect(r.trees[3].needles).toBe(true);
   });
 });

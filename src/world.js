@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { LIGHTHOUSES } from './landmarks.js';
 import { makeLighthouse, makePlants, makeRunner, makeSky, makeTextures, makeWater, tuftModel } from './look.js';
 import { People } from './people.js';
+import { buildShore } from './shore.js';
 import { seatRoute } from './terrain.js';
 import { Traffic } from './traffic.js';
 
@@ -10,6 +11,7 @@ const CELL = 10, CHUNK = 16, SIZE = CELL * CHUNK, VIEW = 720; // metres
 const REACH = 250, HASH = 50;
 const HAZE = 0xc3d3de, SUN = new THREE.Vector3(-0.62, 0.6, 0.42).normalize();
 const SAND = new THREE.Color(0.62, 0.54, 0.4);
+const LOW = new Set(['course', 'park']); // grass that may still carry trees and short blades
 const NEAR = 60; // metres within which plants are drawn as full models
 
 const hash = (a, b, s = 0) => {
@@ -183,7 +185,9 @@ export class World {
     };
     this.matShoulder = lay(0xb5a88f, 1, tex.gravel, 5); this.matRoad = lay(0xc4c3bd, 2, tex.asphalt, 15); this.matPath = lay(0xb4b4b2, 3, tex.asphalt, 15);
     this.matLine = lay(0xe9e6da, 4); this.matYellow = lay(0xd9a935, 4);
-    this.matGolf = { course: lay(0x8b9a5e, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4) };
+    this.matArea = { course: lay(0x8b9a5e, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4),
+      park: lay(0x93a660, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), beach: lay(0xe0d0a6, 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
+    this.matSolid = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true }); this.matWalk = lay(0xb9b4a8, 1);
     const [tuft, tuftMat] = tuftModel(tex);
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
     this.scene.add(this.tufts);
@@ -219,7 +223,7 @@ export class World {
     this.addRibbon(lines.flatMap((pts) => [-2.6, 2.6].map((shift) => ({ pts, width: 0.1, shift }))), this.matLine, 0.17);
     this.addDashes();
     this.addMarkers(unit);
-    this.golf = []; this.lighthouses = [];
+    this.areas = []; this.lighthouses = [];
     if (route.project) for (const l of LIGHTHOUSES) this.addLighthouse({ ...route.project(l), height: l.height });
   }
 
@@ -248,13 +252,28 @@ export class World {
     for (const w of this.map.water) w.level = Math.min(...w.pts.map((p) => this.ground.height(p.x, p.z))) - 0.25;
     this.ground.water = this.map.water; this.ground.cache.clear(); this.tuftAt = null;
     for (const w of this.map.water) this.addWater(w);
-    this.golf = map.golf.map(bounded);
-    for (const s of this.golf) this.addGolf(s);
+    this.areas = map.areas.map(bounded);
+    for (const s of this.areas) this.addArea(s);
     for (const l of map.lighthouses) this.addLighthouse(l);
     // The tower stands in for its own footprint.
     this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => b.hit(l.x, l.z) && bestBox(b.pts).area < 160));
     for (const r of map.roads) this.tracks.add(r.pts, r.width / 2);
     this.addRibbon(map.roads, this.matRoad, 0.1);
+    // A path under the course itself would only flicker through it.
+    const walks = map.paths.flatMap(({ pts, width }) => {
+      const runs = [[]];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1], n = b ? Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 5)) : 1;
+        for (let k = 0; k < n; k++) { const q = b ? { x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n } : a; if (this.ground.distanceToRoute(q.x, q.z, 10) > 4.2) runs[runs.length - 1].push(q); else runs.push([]); }
+      }
+      return runs.filter((p) => p.length > 1).map((p) => ({ pts: p, width }));
+    });
+    for (const w of walks) this.tracks.add(w.pts, w.width / 2);
+    this.addRibbon(walks, this.matWalk, 0.06);
+    this.map.trees = map.trees;
+    const surface = (x, z) => { const q = this.terrain?.at(x, z); if (q && q.shore === q.shore) return q.shore; return this.map.water.find((w) => w.hit(x, z))?.level ?? NaN; };
+    const shore = buildShore(map, { height: (x, z) => this.ground.height(x, z), surface, clear: (x, z) => this.ground.distanceToRoute(x, z, 10) > 3.9, material: this.matSolid });
+    if (shore) this.group.add(shore);
     for (const g of this.chunks.values()) this.drop(g);
     this.chunks.clear();
   }
@@ -269,12 +288,13 @@ export class World {
     this.tracks.add([{ x, z }, { x: x + 0.1, z }], 7); // keeps plants off its base
   }
 
-  /** Mown grass and sand, cut to shape and draped over the land. */
-  addGolf({ kind, pts }) {
-    const lift = { course: 0.02, fairway: 0.04, tee: 0.06, green: 0.06, bunker: 0.08 }[kind], g = this.ground, pos = [], uv = [];
-    const drape = (a, b, c) => {
+  /** Mown grass, sand and tarmac, cut to shape and draped over the land. */
+  addArea({ kind, pts }) {
+    const lift = { course: 0.02, fairway: 0.04, tee: 0.06, green: 0.06, bunker: 0.08, park: 0.01, pitch: 0.03, playground: 0.04, beach: 0.04, parking: 0.05 }[kind], g = this.ground, pos = [], uv = [];
+    const drape = (a, b, c, seen = false) => {
       const d = [[a, b, c], [b, c, a], [c, a, b]].map((t) => [Math.hypot(t[0].x - t[1].x, t[0].z - t[1].z), t]).sort((p, q) => q[0] - p[0])[0];
-      if (d[0] > 6) { const [p, q, r] = d[1], m = { x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 }; drape(p, m, r); drape(m, q, r); return; }
+      if (d[0] < 90 && !seen) { seen = true; if (g.distanceToRoute((a.x + b.x + c.x) / 3, (a.z + b.z + c.z) / 3, 400) >= 400) return; } // big parks reach far out of sight
+      if (d[0] > 6) { const [p, q, r] = d[1], m = { x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 }; drape(p, m, r, seen); drape(m, q, r, seen); return; }
       for (const p of (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x) > 0 ? [a, c, b] : [a, b, c]) { pos.push(p.x, g.height(p.x, p.z) + lift, p.z); uv.push(p.x / 2.4, p.z / 2.4); }
     };
     for (const t of THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p.x, p.z)), [])) drape(...t.map((i) => pts[i]));
@@ -283,7 +303,7 @@ export class World {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    const mesh = new THREE.Mesh(geo, this.matGolf[kind]); mesh.receiveShadow = true; this.group.add(mesh);
+    const mesh = new THREE.Mesh(geo, this.matArea[kind]); mesh.receiveShadow = true; this.group.add(mesh);
     if (kind !== 'green') return;
     const x = pts.reduce((a, p) => a + p.x, 0) / pts.length, z = pts.reduce((a, p) => a + p.z, 0) / pts.length, y = g.height(x, z);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.4, 6), this.matLine); pole.position.set(x, y + 1.2, z);
@@ -374,7 +394,7 @@ export class World {
     if (this.terrain?.hasWater) for (let j = 0; j < n; j += 1) for (let i = 0; i < n; i += 1) { const q = this.terrain.at(x0 + i * CELL, z0 + j * CELL); if (q && q.shore === q.shore) levels.push(q.shore); }
     if (levels.length) { levels.sort((a, b) => a - b); lake = levels[levels.length >> 1]; }
     const water = this.map?.water.filter(overlaps) ?? [], woods = this.map?.woods.filter(overlaps) ?? [];
-    const buildings = this.map?.buildings.filter(overlaps) ?? [], golf = this.golf.filter(overlaps);
+    const buildings = this.map?.buildings.filter(overlaps) ?? [], areas = this.areas.filter(overlaps);
     const pos = [], nor = [], uv = [], col = [], idx = [], c = new THREE.Color();
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const x = x0 + i * CELL, z = z0 + j * CELL, wi = ci * CHUNK + i, wj = cj * CHUNK + j;
@@ -393,9 +413,17 @@ export class World {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.setIndex(idx);
     const land = new THREE.Mesh(geo, this.matGround); land.receiveShadow = true; group.add(land);
-    if (lake === lake) {
-      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(SIZE, SIZE).rotateX(-Math.PI / 2), this.matWater);
-      sheet.position.set(x0 + SIZE / 2, lake, z0 + SIZE / 2); group.add(sheet);
+    if (lake === lake) { // only around the water itself, so a pond never floods the block
+      const flat = [], wet = (i, j) => { const q = this.terrain.at(x0 + i * CELL, z0 + j * CELL); return q && q.shore === q.shore ? q.shore : NaN; };
+      const at = Array.from({ length: (n + 2) ** 2 }, (_, k) => wet((k % (n + 2)) - 1, Math.floor(k / (n + 2)) - 1));
+      for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) {
+        let y = NaN;
+        for (let b = 0; b < 4 && y !== y; b++) for (let a = 0; a < 4; a++) { const v = at[(j + b) * (n + 2) + i + a]; if (v === v) { y = v; break; } }
+        if (y !== y) continue;
+        const l = x0 + i * CELL, t = z0 + j * CELL; flat.push(l, y, t, l, y, t + CELL, l + CELL, y, t, l + CELL, y, t, l, y, t + CELL, l + CELL, y, t + CELL);
+      }
+      const surface = new THREE.BufferGeometry(); surface.setAttribute('position', new THREE.Float32BufferAttribute(flat, 3));
+      group.add(new THREE.Mesh(surface, this.matWater));
     }
 
     const spots = this.plants.map(() => []);
@@ -405,11 +433,15 @@ export class World {
       const wooded = this.map ? woods.some((w) => w.hit(x, z)) : grove > 0.7;
       if (roll > (wooded ? 0.8 : this.map ? 0.1 : 0.15)) continue;
       if (this.tracks.blocked(x, z, 3.4) || (lake === lake && (wetAt(x, z) || g.height(x, z) < lake + 0.7 && g.height(x, z) > lake - 3))) continue;
-      if (golf.some((s) => s.kind !== 'course' && s.hit(x, z))) continue;
+      if (areas.some((s) => !LOW.has(s.kind) && s.hit(x, z))) continue;
       if (water.some((w) => w.hit(x, z)) || buildings.some((b) => b.hit(x, z))) continue;
       const pick = hash(ci * 31 + k, cj, 11), pines = hash(Math.floor(x / 90), Math.floor(z / 90), 5) > 0.6;
       const kind = pick > 0.82 ? 4 : pines && pick < 0.6 ? 3 : pick < 0.3 ? 0 : pick < 0.56 ? 1 : 2;
       spots[kind].push(x, z, 0.75 + hash(k, ci, cj) * 0.55);
+    }
+    for (const t of this.map?.trees ?? []) {
+      if (Math.floor(t.x / SIZE) !== ci || Math.floor(t.z / SIZE) !== cj || this.tracks.blocked(t.x, t.z, 0.3) || buildings.some((b) => b.hit(t.x, t.z))) continue;
+      const v = hash(Math.round(t.x * 10), Math.round(t.z * 10), 9); spots[t.needles ? 3 : Math.floor(v * 3)].push(t.x, t.z, 0.6 + v * 0.35);
     }
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), P = new THREE.Vector3(), S = new THREE.Vector3();
     spots.forEach((s, kind) => {
@@ -486,7 +518,7 @@ export class World {
     this.tuftAt = [x, z];
     const S = 0.75, R = 27, m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
     const water = this.map?.water ?? [], buildings = this.map?.buildings ?? [], close = (s) => s.x1 > x - R && s.x0 < x + R && s.z1 > z - R && s.z0 < z + R;
-    const mown = this.golf.filter(close), solid = [...water, ...buildings, ...mown.filter((s) => s.kind !== 'course')].filter(close), P = new THREE.Vector3(), size = new THREE.Vector3();
+    const mown = this.areas.filter(close), solid = [...water, ...buildings, ...mown.filter((s) => !LOW.has(s.kind))].filter(close), P = new THREE.Vector3(), size = new THREE.Vector3();
     let n = 0;
     for (let i = Math.floor((x - R) / S); i <= (x + R) / S; i++) for (let j = Math.floor((z - R) / S); j <= (z + R) / S; j++) {
       const px = (i + hash(i, j, 21)) * S, pz = (j + hash(i, j, 22)) * S, d = Math.hypot(px - x, pz - z), roll = hash(i, j, 23);

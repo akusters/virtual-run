@@ -7,27 +7,30 @@ const toPixel = (lat, lon) => {
   return [((lon + 180) / 360) * n, ((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * n];
 };
 
-/**
- * Lakes and wide rivers are perfectly level in elevation data, and land never is.
- * Returns the water level at each pixel, NaN on land.
- */
+const FLAT = 0.0045; // one step of the data's own precision, in metres
+
+/** Lakes and wide rivers are perfectly level in elevation data. Returns their level per pixel, NaN on land. */
 export function findWater(h, w, metresPerPixel) {
   const level = new Float32Array(h.length).fill(NaN), seen = new Uint8Array(h.length), px = metresPerPixel ** 2;
   const around = (i) => [i % w ? i - 1 : -1, i % w < w - 1 ? i + 1 : -1, i - w, i + w < h.length ? i + w : -1];
+  const bodies = [];
   for (let s = 0; s < h.length; s++) {
-    if (seen[s] || !(Math.abs(h[s] - h[s + 1]) < 0.02 && Math.abs(h[s] - h[s + w]) < 0.02)) continue;
+    if (seen[s] || !(Math.abs(h[s] - h[s + 1]) < FLAT && Math.abs(h[s] - h[s + w]) < FLAT)) continue;
     const body = [s], at = h[s]; seen[s] = 1;
     for (let k = 0; k < body.length; k++) for (const j of around(body[k])) {
-      if (j >= 0 && !seen[j] && Math.abs(h[j] - h[body[k]]) < 0.02 && Math.abs(h[j] - at) < 0.3) { seen[j] = 1; body.push(j); }
+      if (j >= 0 && !seen[j] && Math.abs(h[j] - h[body[k]]) < FLAT && Math.abs(h[j] - at) < 0.3) { seen[j] = 1; body.push(j); }
     }
-    if (body.length * px < 60000) continue;
+    if (body.length * px < 40000) continue;
     // Great Lakes tiles switch to the lake bed offshore, so big water also claims what lies below it.
     if (body.length * px > 2e6) {
       const member = new Uint8Array(h.length); for (const i of body) member[i] = 1;
       for (let k = 0; k < body.length; k++) for (const j of around(body[k])) if (j >= 0 && !member[j] && h[j] < at + 0.03) { member[j] = seen[j] = 1; body.push(j); }
     }
-    for (const i of body) level[i] = at;
+    bodies.push({ body, at });
   }
+  // A level city block looks just like a pond here, but it stands above the lake or river. Mapped ponds are drawn from map data.
+  const main = bodies.reduce((a, b) => (b.body.length > (a?.body.length ?? 0) ? b : a), null);
+  if (main && main.body.length * px > 1e6) for (const { body, at } of bodies) if (at < main.at + 0.5) for (const i of body) level[i] = at;
   return level;
 }
 
