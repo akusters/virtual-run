@@ -312,7 +312,7 @@ export function makeLighthouse(height) {
   return g;
 }
 
-/** The Fond du Lac Lighthouse: eight sides, 40 ft, flagstone for the first 10 ft, timber above, a deck and a red light. */
+/** The Fond du Lac Lighthouse: eight sides, 56 ft, flagstone for the first 10 ft, timber above, a deck and a red light. */
 export function makeFondDuLac() {
   const g = new THREE.Group(), mat = (color, map) => new THREE.MeshLambertMaterial({ color, map: map ?? null, flatShading: true });
   const stone = document.createElement('canvas'); stone.width = 512; stone.height = 128;
@@ -324,20 +324,23 @@ export function makeFondDuLac() {
   const eight = (top, low, h) => new THREE.CylinderGeometry(top, low, h, 8).rotateY(Math.PI / 8), R = Math.cos(Math.PI / 8);
   add(eight(2.75, 3.1, 4), mat(0xffffff, map), 1.05);
   add(eight(2.9, 2.9, 0.18), white, 3.1);
-  add(eight(1.75, 2.6, 5.4), white, 5.85);
-  for (let i = 0; i < 9; i++) { const y = 3.6 + i * 0.56, q = 2.62 - (0.85 * (y - 3.15)) / 5.4; add(eight(q, q + 0.02, 0.03), mat(0xd5d2c8), y); }
+  const UP = 4.8, tall = 5.4 + UP;
+  add(eight(1.75, 2.6, tall), white, 3.15 + tall / 2);
+  for (let i = 0; i < 18; i++) { const y = 3.6 + i * 0.56, q = 2.62 - (0.85 * (y - 3.15)) / tall; add(eight(q, q + 0.02, 0.03), mat(0xd5d2c8), y); }
+  const below = g.children.length;
   add(eight(2.45, 1.9, 0.35), white, 8.6);
   for (let i = 0; i < 8; i++) {
     const a = (i * Math.PI) / 4 + Math.PI / 8, b = a + Math.PI / 4, m = a + Math.PI / 8, l = 2 * 2.35 * Math.sin(Math.PI / 8);
     add(new THREE.BoxGeometry(0.1, 1.05, 0.1), white, 9.28, Math.sin(a) * 2.35, Math.cos(a) * 2.35);
     for (const y of [9.1, 9.42, 9.78]) add(new THREE.BoxGeometry(l, 0.06, 0.06), white, y, ((Math.sin(a) + Math.sin(b)) / 2) * 2.35, ((Math.cos(a) + Math.cos(b)) / 2) * 2.35).rotation.y = m;
     add(new THREE.BoxGeometry(0.12, 1.7, 0.12), white, 9.6, Math.sin(a) * 1.4, Math.cos(a) * 1.4);
-    if (i % 2 === 0) { const y = 6.2, q = (2.6 - (0.85 * (y - 3.15)) / 5.4) * R; add(new THREE.BoxGeometry(0.7, 1.1, 0.14), glass, y, Math.sin(m) * q, Math.cos(m) * q).rotation.y = m; }
   }
   add(eight(1.32, 1.32, 1.7), glass, 9.6);
   add(new THREE.ConeGeometry(1.85, 1.25, 8).rotateY(Math.PI / 8), dark, 11.05);
   add(new THREE.CylinderGeometry(0.2, 0.2, 0.25, 8), dark, 11.72);
   add(new THREE.SphereGeometry(0.24, 12, 8), new THREE.MeshBasicMaterial({ color: 0xe2261c }), 12);
+  for (const o of g.children.slice(below)) o.position.y += UP; // the deck and lantern sit on the taller shaft
+  for (const y of [6, 10.2]) for (let i = 0; i < 4; i++) { const m = (i * Math.PI) / 2, q = (2.6 - (0.85 * (y - 3.15)) / tall) * R; add(new THREE.BoxGeometry(0.7, 1.1, 0.14), glass, y, Math.sin(m) * q, Math.cos(m) * q).rotation.y = m; }
   add(new THREE.BoxGeometry(1.1, 2.1, 0.2), wood, 1.05, 0, 3 * R);
   return g;
 }
@@ -387,7 +390,7 @@ export function makeWater(sun, haze) {
 
 // Kit: backwards black cap, white singlet, black shorts and calf sleeves, blue socks,
 // white shoes with green soles, phone on the right arm, watch on the left.
-export function makeRunner() {
+export function makeRunner(shirt = '#f4f5f6') {
   const M = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o }), SKIN = '#c08d6c';
   const skin = M(SKIN), black = M(0x1d2026), white = M(0xf3f4f5), hair = M(0x4a3526), sock = M(0x3fa7bd), stripe = M(0x23508c), sole = M(0x7ccb3a), screen = M(0x46505a), grey = M(0x9aa1a8);
   const g = new THREE.Group();
@@ -399,7 +402,7 @@ export function makeRunner() {
 
   // Singlet painted on the torso: u runs round from the chest (0) to the back (0.5), v is height.
   const singlet = canvas(512, (c, s) => {
-    c.fillStyle = '#f4f5f6'; c.fillRect(0, 0, s, s);
+    c.fillStyle = shirt; c.fillRect(0, 0, s, s);
     const fold = c.createLinearGradient(0, s * 0.55, 0, s); fold.addColorStop(0, 'rgb(120 130 150 / 0)'); fold.addColorStop(1, 'rgb(120 130 150 / .28)');
     c.fillStyle = fold; c.fillRect(0, 0, s, s);
     c.strokeStyle = 'rgb(110 120 140 / .16)'; c.lineWidth = 5;
@@ -476,6 +479,32 @@ export function makeRunner() {
       l.shoulder.rotation.x = 0.1 + s * 0.55; l.elbow.rotation.x = -1.6; l.elbow.rotation.z = -0.28 * l.side;
     }
   };
+  bake(g);
   g.visible = false;
   return g;
+}
+
+/** Merge the plain parts on each joint into one mesh, so several runners stay cheap to draw. */
+function bake(group) {
+  for (const o of group.children) if (o.isGroup) bake(o);
+  const plain = group.children.filter((o) => o.isMesh && !o.material.map);
+  if (plain.length < 2) return;
+  const parts = plain.map((o) => {
+    o.updateMatrix(); const geo = o.geometry.applyMatrix4(o.matrix), c = o.material.color, n = geo.attributes.position.count;
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: n }, () => [c.r, c.g, c.b]).flat(), 3));
+    return geo;
+  });
+  const mesh = new THREE.Mesh(mergeGeometries(parts), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  mesh.castShadow = true; group.remove(...plain); group.add(mesh);
+  for (const p of parts) p.dispose();
+}
+
+/** A small year tag that floats over a runner. */
+export function makeTag(text, color) {
+  const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 104;
+  const c = canvas.getContext('2d'); c.fillStyle = 'rgb(18 28 32 / .82)'; c.beginPath(); c.roundRect(4, 4, 248, 96, 24); c.fill();
+  c.fillStyle = color; c.font = '700 76px "Barlow Condensed", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(text, 128, 55);
+  const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
+  const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map, fog: false, transparent: true, depthWrite: false })); tag.position.y = 2.12; tag.scale.set(0.62, 0.25, 1);
+  return tag;
 }

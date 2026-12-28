@@ -15,7 +15,9 @@ const LANES = { 1: { bike: 0.98, run: 1.65, walk: 2.75 }, '-1': { bike: 1.65, ru
 const DECK = ['runner', 'runner', 'runner', 'runner', 'runners', 'runners', 'dogwalk', 'dogwalk', 'dogrun', 'couple', 'couple', 'olderCouple', 'cyclist', 'cyclist', 'cyclists', 'family', 'walker', 'team'];
 
 export class Traffic {
-  constructor(length, seed = 7) {
+  /** `room` moves oncoming people further left, for when several recorded runners share the road. */
+  constructor(length, seed = 7, room = 0) {
+    this.room = room;
     this.length = length; this.r = rng(seed); this.groups = []; this.decks = { 1: [], '-1': [] };
     for (const dir of [1, -1]) for (let i = 0; i < 6; i++) this.groups.push({ dir, off: true });
   }
@@ -62,7 +64,7 @@ export class Traffic {
       for (let i = 0; i < n; i++) g.people.push(this.person('run', { age: 'teen', female: mix < 0.35 ? true : mix < 0.7 ? false : i % 2 === 0, top, bottom, sleeves: 'none', legs: 'shorts', hat: null, side: (i % 2) * 0.7, back: Math.floor(i / 2) * 1.7 + (i % 2) * 0.6 + this.r() * 0.3 }));
     }
     const kind = g.people[0].kind;
-    g.kind = kind; g.lane = LANES[dir][kind];
+    g.kind = kind; g.lane = LANES[dir][kind] + (dir < 0 ? this.room : 0);
     g.width = Math.max(...g.people.map((p) => p.side)) + (g.dogs.length ? 0.65 : 0); g.long = Math.max(...g.people.map((p) => p.back)) + (kind === 'bike' ? 1.8 : 0.8);
     g.pace = kind === 'bike' ? this.span(4.8, 7) : type === 'team' ? this.span(3.7, 4.3) : kind === 'run' ? this.span(2.3, 3.7) : type === 'family' || type === 'olderCouple' ? this.span(0.95, 1.15) : this.span(1.2, 1.5);
     g.speed = g.pace;

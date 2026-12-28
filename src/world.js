@@ -1,7 +1,7 @@
 // First-person 3D world generated around a route.
 import * as THREE from 'three';
 import { LIGHTHOUSES } from './landmarks.js';
-import { footballTexture, makeFondDuLac, makeLighthouse, makePlants, makeRunner, makeSky, makeTextures, makeWater, tuftModel } from './look.js';
+import { footballTexture, makeFondDuLac, makeLighthouse, makePlants, makeRunner, makeSky, makeTag, makeTextures, makeWater, tuftModel } from './look.js';
 import { People } from './people.js';
 import { buildShore } from './shore.js';
 import { inside } from './osm.js';
@@ -44,6 +44,17 @@ function bounded(shape) {
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const p of shape.pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
   return { ...shape, x0, x1, z0, z1, hit: (x, z) => x >= x0 && x <= x1 && z >= z0 && z <= z1 && inside(shape.pts, x, z) && !shape.holes?.some((h) => inside(h, x, z)) };
+}
+
+/** Forest outlines have thousands of corners, so look each 6 m square up only once. */
+function remembered(shape) {
+  const known = new Map(), { hit } = shape;
+  return { ...shape, hit: (x, z) => {
+    if (x < shape.x0 || x > shape.x1 || z < shape.z0 || z > shape.z1) return false;
+    const i = Math.floor(x / 6), j = Math.floor(z / 6), key = i * 1000003 + j;
+    if (!known.has(key)) known.set(key, hit(i * 6 + 3, j * 6 + 3));
+    return known.get(key);
+  } };
 }
 
 /** Finds whether a point is on or beside any path or road. */
@@ -185,7 +196,7 @@ export class World {
     const [tuft, tuftMat] = tuftModel(tex);
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
     this.scene.add(this.tufts);
-    this.ghost = makeRunner(); this.scene.add(this.ghost);
+    this.selves = [];
     this.people = new People(this.scene); this.company = true;
     this.stride = 0; this.motion = true;
     this.fixedQuality = new URLSearchParams(location.search).has('full'); // ?full never lowers the detail
@@ -236,7 +247,7 @@ export class World {
 
   /** Real buildings, roads, water and woods; replaces invented surroundings. */
   setMap(map) {
-    this.map = { buildings: map.buildings.map(bounded), water: map.water.map(bounded), woods: map.woods.map(bounded) };
+    this.map = { buildings: map.buildings.map(bounded), water: map.water.map(bounded), woods: map.woods.map((w) => remembered(bounded(w))) };
     // GPS drift can put the route through a wall, so leave those buildings out.
     this.map.buildings = this.map.buildings.filter((b) => {
       const r = this.route;
@@ -500,8 +511,8 @@ export class World {
     const put = (set, p, uv) => { set.pos.push(...p); set.uv.push(...uv); set.col.push(c.r, c.g, c.b); };
     const quad = (set, a, b, d, e, uv) => [[a, 0], [b, 1], [d, 2], [a, 0], [d, 2], [e, 3]].forEach(([p, i]) => put(set, p, uv[i]));
     for (const b of list) {
-      const pick = hash(b.pts[0].x, b.pts[0].z), box = bestBox(b.pts), house = b.height < 9 && box.area < 420 && box.fill > 0.68;
-      const set = sets[house && pick < 0.75 ? 0 : 1], tones = set === sets[0] ? siding : brick;
+      const pick = hash(b.pts[0].x, b.pts[0].z), box = bestBox(b.pts), low = b.height < 9 && box.area < 800, house = low && box.area < 420 && box.fill > 0.68;
+      const set = sets[low && pick < 0.8 ? 0 : 1], tones = set === sets[0] ? siding : brick;
       const hs = b.pts.map((p) => this.ground.height(p.x, p.z)), lo = Math.min(...hs) - 0.5, base = Math.max(...hs) + 0.15;
       const wall = house ? Math.max(2.8, b.height * 0.8) : b.height, top = base + wall, floors = Math.max(1, Math.round(wall / 3.1));
       c.set(tones[Math.floor(pick * 97) % tones.length]);
@@ -588,15 +599,35 @@ export class World {
     }
   }
 
-  /** Draw the recorded runner at distance d, just left of the centre line; null hides it. */
-  placeGhost(d, time) {
-    this.ghost.visible = d !== null;
-    if (d === null) return;
+  /** One figure per recorded run: [{ year, color }]. The first is the run this course came from. */
+  setSelves(list) {
+    const key = JSON.stringify(list);
+    if (key === this.selvesKey) return;
+    this.selvesKey = key;
+    for (const g of this.selves) { this.scene.remove(g); g.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); }
+    this.selves = list.map(({ year, color }) => {
+      const g = makeRunner(color);
+      if (list.length > 1) { g.userData.tag = makeTag(year, color); g.add(g.userData.tag); }
+      this.scene.add(g); return g;
+    });
+    this.traffic = new Traffic(this.route.length, Date.now(), list.length > 1 ? 1 : 0);
+  }
+
+  /** Put the recorded runners at these distances, spread over the left of the road; null hides them. */
+  placeSelves(at, time) {
+    this.selves.forEach((g, i) => { g.userData.row = i; g.visible = at !== null; if (at) this.placeSelf(g, at[i], time, this.selves.length > 1 ? 0.9 + (i % 3) * 0.55 : 1.1, Math.floor(i / 3) * 1.4); });
+  }
+
+  placeSelf(g, d, time, lane, ahead) {
+    const done = d >= this.route.length; d += ahead;
     const r = this.route, k = Math.min(d, r.length - 1), p = r.at(k), q = r.at(k + 1), a = Math.atan2(q.x - p.x, q.z - p.z);
-    const x = p.x + Math.cos(a) * 1.1, z = p.z - Math.sin(a) * 1.1, s = time * 8.6;
-    this.ghost.position.set(x, this.ground.height(x, z) + 0.17 + Math.abs(Math.sin(s)) * 0.06, z);
-    this.ghost.rotation.y = a;
-    this.ghost.userData.pose(s);
+    const x = p.x + Math.cos(a) * lane, z = p.z - Math.sin(a) * lane, s = done ? 0 : time * 8.6 + lane * 4;
+    g.position.set(x, this.ground.height(x, z) + 0.17 + Math.abs(Math.sin(s)) * 0.06, z);
+    g.rotation.y = a;
+    g.userData.pose(s);
+    // Tags keep a readable size far off, and get out of the way close up.
+    const { tag } = g.userData;
+    if (tag) { const far = this.camera.position.distanceTo(g.position), k = Math.max(1, far / 11); tag.visible = far > 2.5; tag.scale.set(0.62 * k, 0.25 * k, 1); tag.position.y = 2 + (0.13 + (g.userData.row % 3) * 0.24) * k; }
   }
 
   /** Bird's-eye view of the course at distance d. A jump turns the camera at once. */

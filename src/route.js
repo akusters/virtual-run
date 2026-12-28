@@ -35,9 +35,30 @@ export function parseRaces(text) {
   return data.races;
 }
 
-export const raceRoute = (race) => buildRoute({
-  name: race.name, points: race.points.map(([lat, lon, ele, t]) => ({ lat, lon, ele, t })),
-});
+export function raceRoute(race) {
+  const route = buildRoute({ name: race.name, points: race.points.map(([lat, lon, ele, t]) => ({ lat, lon, ele, t })) });
+  const past = (Array.isArray(race.past) ? race.past : []).map((r) => { const pace = pastPace(r?.run, route.length); return pace && { date: String(r.date), pace }; }).filter(Boolean);
+  return Object.assign(route, { date: String(race.date ?? ''), past });
+}
+
+/**
+ * Pacing of an earlier run of the same race, from [metres, seconds] pairs. Watches never measure a
+ * course quite the same twice, so progress is stretched to run from this route's start to its finish.
+ */
+export function pastPace(run, length) {
+  if (!Array.isArray(run) || run.length < 2 || !run.every((p, i) => Number.isFinite(p?.[0]) && Number.isFinite(p[1]) && (!i || (p[0] >= run[i - 1][0] && p[1] >= run[i - 1][1])))) return null;
+  const [d0, t0] = run[0], [d1, t1] = run[run.length - 1];
+  if (!(d1 > d0 && t1 > t0)) return null;
+  const D = run.map((p) => ((p[0] - d0) / (d1 - d0)) * length), T = run.map((p) => p[1] - t0);
+  const read = (from, to, v) => {
+    if (v <= from[0]) return to[0];
+    if (v >= from[from.length - 1]) return to[to.length - 1];
+    let a = 0, b = from.length - 1;
+    while (b - a > 1) { const m = (a + b) >> 1; if (from[m] <= v) a = m; else b = m; }
+    return to[a] + ((to[b] - to[a]) * (v - from[a])) / (from[b] - from[a] || 1);
+  };
+  return { total: t1 - t0, timeAt: (d) => read(D, T, d), distanceAt: (t) => read(T, D, t) };
+}
 
 export function makeProjection(points) {
   let lat0 = 0, lon0 = 0;

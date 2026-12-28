@@ -52,7 +52,7 @@ function showRaces(list) {
   $('races').replaceChildren(...races.map((r, i) => {
     const b = document.createElement('button'), n = document.createElement('span'), f = document.createElement('span');
     n.textContent = `${r.name}, ${String(r.date).slice(0, 4)}`;
-    f.textContent = `${(r.metres / unit.metres).toFixed(1)} ${unit.label}, ${clock(r.total)}`;
+    f.textContent = `${r.past?.length ? `${r.past.length + 1} runs, ` : ''}${(r.metres / unit.metres).toFixed(1)} ${unit.label}, ${clock(r.total)}`;
     b.append(n, f); b.setAttribute('aria-pressed', i === raceIndex);
     b.onclick = () => pickRace(i);
     return b;
@@ -66,10 +66,28 @@ function raceLength(p) {
 function pickRace(i) {
   try {
     setRoute(raceRoute(races[i]));
-    $('routeNote').textContent = `You race your own ${clock(route.ghost?.total ?? 0)}, shown as the runner in white. Loading real scenery asks OpenStreetMap and an Amazon-hosted elevation service about this course.`;
+    $('routeNote').textContent = `${who()} Loading real scenery asks OpenStreetMap and two Amazon-hosted map services about this course.`;
     markRace(i);
   } catch (err) { $('routeNote').textContent = err.message; }
 }
+const SHIRTS = ['#f4f5f6', '#5aa9f0', '#ffd23f', '#ff7a59', '#6fd08c', '#c79bf2', '#ff9ecb', '#9fe3e0'];
+const year = (date) => date.slice(0, 4);
+/** The recorded runs to race: the one the course came from first, then the rest, newest first. */
+function rivals() {
+  if (!route.ghost) return [];
+  const all = [{ date: route.date ?? '', pace: route.ghost }, ...(store.get('allPast', true) ? route.past ?? [] : [])];
+  return all.slice(0, SHIRTS.length).map((r, i) => ({ ...r, year: year(r.date), color: SHIRTS[i] }));
+}
+let selves = [];
+function setSelves() {
+  selves = rivals();
+  world.setSelves(selves.map(({ year: y, color }) => ({ year: y, color })));
+  $('pastRow').hidden = !route.past?.length;
+}
+const who = () => (selves.length > 1
+  ? `You race ${selves.length} of you, each with a year tag: ${selves.map((s) => `${s.year} in ${clock(s.pace.total)}`).join(', ')}.`
+  : `You race your own ${clock(route.ghost?.total ?? 0)}, shown as the runner in white.`);
+
 function markRace(i) {
   raceIndex = i; store.set('race', i);
   [...$('races').children].forEach((b, k) => b.setAttribute('aria-pressed', k === i));
@@ -78,6 +96,7 @@ function markRace(i) {
 function setRoute(r) {
   world.load(r, unit); // first, so a bad file leaves the current route in place
   route = r;
+  setSelves();
   showFacts();
   $('map').hidden = !r.geo; $('map').disabled = false;
 }
@@ -95,7 +114,7 @@ $('file').onchange = async (e) => {
       return;
     }
     setRoute(buildRoute(parseGPX(text))); markRace(-1);
-    $('routeNote').textContent = 'Route loaded. Loading real scenery sends its coordinates to OpenStreetMap, and its general area to an Amazon-hosted elevation service.';
+    $('routeNote').textContent = 'Route loaded. Loading real scenery sends its coordinates to OpenStreetMap, and its general area to two Amazon-hosted map services.';
   } catch (err) { $('routeNote').textContent = err.message; }
   e.target.value = '';
 };
@@ -106,7 +125,7 @@ $('map').onclick = async () => {
   $('routeNote').textContent = 'Loading hills, water, buildings and roads. This can take up to a minute.';
   // Two separate services: show whatever arrives, even if the other one fails.
   const land = target.terrain ? Promise.resolve(target.terrain) : fetchTerrain(target);
-  const town = target.map ? Promise.resolve(target.map)
+  const town = target.map && !target.map.partial ? Promise.resolve(target.map)
     : target.length > MAX_OSM_LENGTH ? Promise.reject(new Error('routes over 35 km are too long')) : fetchSurroundings(target);
   land.then((terrain) => {
     if (route !== target || target.terrain) return;
@@ -115,21 +134,23 @@ $('map').onclick = async () => {
   }).catch(() => {});
   const [a, b] = await Promise.allSettled([land, town]);
   if (route !== target) return;
-  if (b.status === 'fulfilled' && !target.map) { target.map = b.value; world.setMap(target.map); }
+  if (b.status === 'fulfilled' && target.map !== b.value) { const again = target.map; target.map = b.value; if (again) showWorld(); else world.setMap(target.map); }
   const got = [], missing = [];
   if (target.terrain) got.push(`real hills${target.terrain.hasWater ? ' and water' : ''}`); else missing.push(`hills and water (${a.reason.message})`);
   if (target.map) got.push(`${target.map.buildings.length} buildings and ${target.map.roads.length} roads${extras(target.map)}`); else missing.push(`buildings and roads (${b.reason.message})`);
+  if (b.status === 'fulfilled' && target.map.partial) missing.push(target.map.partial);
   $('routeNote').textContent = `${got.length ? `Added ${got.join(', ')}. ` : ''}${missing.length ? `Could not load ${missing.join(' or ')}. Tap again to retry.` : ''}`.trim();
   $('map').disabled = !missing.length;
 };
 
 function extras(map) {
-  const has = (k) => map.areas.some((s) => s.kind === k), list = [has('course') && 'a golf course', has('beach') && 'beach', has('park') && 'parks', map.piers.length && 'piers and breakwaters', map.paths.length && 'paths', map.trees.length && `${map.trees.length} mapped trees`].filter(Boolean);
+  const has = (k) => map.areas.some((s) => s.kind === k), list = [has('course') && 'a golf course', has('beach') && 'beach', has('park') && 'parks', map.piers.length && 'piers and breakwaters', map.paths.length && 'paths', map.woods.length && 'woods', map.trees.length && `${map.trees.length} mapped trees`].filter(Boolean);
   return list.length ? `, plus ${list.join(', ')}` : '';
 }
 
 function showWorld() {
   world.load(route, unit, route.terrain);
+  world.selvesKey = null; world.setSelves(selves.map(({ year: y, color }) => ({ year: y, color })));
   if (route.map) world.setMap(route.map);
 }
 
@@ -210,6 +231,8 @@ $('metric').onchange = (e) => {
 $('steady').checked = store.get('steady', matchMedia('(prefers-reduced-motion: reduce)').matches);
 $('steady').onchange = (e) => { store.set('steady', e.target.checked); world.motion = !e.target.checked; };
 world.motion = !$('steady').checked;
+$('allPast').checked = store.get('allPast', true);
+$('allPast').onchange = (e) => { store.set('allPast', e.target.checked); setSelves(); $('routeNote').textContent = who(); };
 $('company').checked = world.company = store.get('company', true);
 $('company').onchange = (e) => { store.set('company', e.target.checked); world.company = e.target.checked; };
 
@@ -219,7 +242,7 @@ let wakeLock;
 const keepAwake = async () => { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not critical */ } };
 document.addEventListener('visibilitychange', () => { if ((running || tour) && !document.hidden) keepAwake(); });
 
-const credits = () => [route.map && 'Map data © OpenStreetMap contributors', route.terrain && 'Elevation: Terrain Tiles, USGS 3DEP and others'].filter(Boolean).join('. ');
+const credits = () => [route.map && 'Map data © OpenStreetMap contributors. Buildings and woods: Overture Maps Foundation', route.terrain && 'Elevation: Terrain Tiles, USGS 3DEP and others'].filter(Boolean).join('. ');
 
 /* ---------- course preview ---------- */
 
@@ -248,7 +271,7 @@ function flyTour(dt, now) {
     tour.d = Math.min(route.length, tour.d + tour.speed * tour.rate * Math.min(dt, 0.1));
     if (tour.d >= route.length) tour.playing = false;
   }
-  world.placeGhost(null); world.hover(tour.d, dt, tour.jump); tour.jump = false;
+  world.placeSelves(null); world.hover(tour.d, dt, tour.jump); tour.jump = false;
   if (now - tour.seen < 60) return; // the numbers need not change every frame
   tour.seen = now;
   const spot = route.at(Math.min(tour.d, route.length - 0.01));
@@ -260,7 +283,7 @@ function flyTour(dt, now) {
   $('tourCredit').textContent = credits() || 'Showing invented scenery. Tap Load real scenery in setup first to see the real lake, hills, buildings and roads.';
   if (document.activeElement !== $('seek') || tour.playing) $('seek').value = Math.round((tour.d / route.length) * 1000);
   $('seek').setAttribute('aria-valuetext', `${(tour.d / unit.metres).toFixed(1)} ${unit.label}`);
-  drawProfile($('tourProfile'), tour.d, null); drawPlan();
+  drawProfile($('tourProfile'), tour.d, []); drawPlan();
 }
 
 /** The whole course from straight above, north up. */
@@ -300,12 +323,17 @@ $('start').onclick = () => {
   syncControls(); layout(); keepAwake();
 };
 
+const nth = (n) => `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+
 function finish() {
   running = false; wakeLock?.release(); wakeLock = null;
   if (document.fullscreenElement) document.exitFullscreen();
   $('doneTitle').textContent = run.finished ? 'Route finished' : 'Run ended';
   $('doneFacts').textContent = `${(run.distance / unit.metres).toFixed(2)} ${unit.label} in ${clock(run.time)}, averaging ${pace(run.time ? run.distance / run.time : 0)} per ${unit === MI ? 'mile' : 'km'}`;
-  if (run.finished && route.ghost) {
+  if (run.finished && selves.length > 1) {
+    const field = [...selves.map((r) => ({ name: r.year, t: r.pace.total })), { name: 'today', t: run.time }].sort((a, b) => a.t - b.t);
+    $('doneFacts').textContent += `. You came ${nth(field.findIndex((f) => f.name === 'today') + 1)} of ${field.length}: ${field.map((f) => `${f.name} ${clock(f.t)}`).join(', ')}.`;
+  } else if (run.finished && route.ghost) {
     const gap = Math.round(route.ghost.total - run.time);
     $('doneFacts').textContent += gap ? `. That is ${clock(Math.abs(gap))} ${gap > 0 ? 'faster' : 'slower'} than your recorded ${clock(route.ghost.total)}.` : '. You matched your recorded time exactly.';
   }
@@ -369,9 +397,12 @@ function updateHud(now) {
   $('time').textContent = clock(run.time);
   $('gapStat').hidden = !route.ghost;
   if (route.ghost) {
-    const gap = Math.round(route.ghost.timeAt(run.distance) - run.time);
-    $('gap').textContent = clock(Math.abs(gap)); $('gapLabel').textContent = gap < 0 ? 'behind' : 'ahead';
-    $('gapStat').classList.toggle('behind', gap < 0);
+    // Against several, show the next one to catch, or the closest chaser when leading.
+    const gaps = selves.map((r) => ({ r, by: r.pace.timeAt(run.distance) - run.time })).sort((a, b) => a.by - b.by), ahead = gaps.filter((g) => g.by < 0);
+    const near = ahead[ahead.length - 1] ?? gaps[0], gap = Math.round(near.by);
+    $('gap').textContent = clock(Math.abs(gap));
+    $('gapLabel').textContent = `${near.by < 0 ? 'behind' : 'ahead'}${selves.length > 1 ? `${near.by < 0 ? '' : ' of'} ${near.r.year}, ${nth(ahead.length + 1)} of ${selves.length + 1}` : ''}`;
+    $('gapStat').classList.toggle('behind', near.by < 0);
   }
   for (const [k, id] of [['hr', 'hr'], ['cadence', 'cad']]) {
     const fresh = live[k] && now - live[k].at < 6000 && live[k].v > 0;
@@ -391,11 +422,11 @@ function updateHud(now) {
     ?? (run.signalLost(now) ? (sensors[run.source] ? (run.distance ? 'Signal lost. Waiting for your pace.' : 'Waiting for pace. Start the activity on your device.') : 'No sensor connected. Tap Set by hand, or end the run to connect one.') : null);
   $('alert').hidden = !text;
   if (text && $('alert').textContent !== text) $('alert').textContent = text;
-  drawProfile($('profile'), run.distance, route.ghost ? route.ghost.distanceAt(run.time) : null);
+  drawProfile($('profile'), run.distance, selves.map((r) => [r.pace.distanceAt(run.time), selves.length > 1 ? r.color : '#ff8a4c']));
 }
 
-/** Hill profile, filled up to `done`, with a hollow marker for the recorded runner. */
-function drawProfile(c, done, gd) {
+/** Hill profile, filled up to `done`, with a hollow marker for each recorded runner. */
+function drawProfile(c, done, others) {
   const k = Math.min(devicePixelRatio, 2), W = c.clientWidth, H = c.clientHeight, g = c.getContext('2d');
   if (c.width !== Math.round(W * k)) { c.width = Math.round(W * k); c.height = Math.round(H * k); }
   g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
@@ -410,9 +441,9 @@ function drawProfile(c, done, gd) {
   g.fillStyle = 'rgb(183 200 204 / .32)'; path(W);
   const x = (done / route.length) * W;
   g.fillStyle = '#ff8a4c'; path(x);
-  if (gd !== null) {
+  for (const [gd, color] of [...others].reverse()) {
     const gx = (gd / route.length) * W;
-    g.strokeStyle = '#ff8a4c'; g.lineWidth = 3; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, gx)), Y(gd), 8, 0, 7); g.stroke();
+    g.strokeStyle = color; g.lineWidth = 3; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, gx)), Y(gd), 8, 0, 7); g.stroke();
   }
   g.fillStyle = '#f4f1e8'; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, x)), Y(done), 8, 0, 7); g.fill();
 }
@@ -427,7 +458,7 @@ function frame(now) {
   if (running) {
     run.tick(dt, now);
     const cad = live.cadence && now - live.cadence.at < 6000 ? live.cadence.v : 0;
-    world.placeGhost(route.ghost ? route.ghost.distanceAt(run.time) : null, run.time);
+    world.placeSelves(selves.map((r) => r.pace.distanceAt(run.time)), run.time);
     world.render(run.distance, run.paused ? 0 : run.speed, cad, dt);
     updateHud(now);
     if (run.finished) finish();
@@ -436,7 +467,7 @@ function frame(now) {
   } else if (!run) {
     // Slow drift along the route behind the setup panel.
     if (world.motion) idle = (idle + dt * 1.2) % route.length;
-    world.placeGhost(null);
+    world.placeSelves(null);
     world.render(idle, 0, 0, dt, 12);
   }
   requestAnimationFrame(frame);

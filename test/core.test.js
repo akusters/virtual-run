@@ -2,7 +2,8 @@ import { findWater, seatRoute } from '../src/terrain.js';
 import { Traffic } from '../src/traffic.js';
 import { describe, expect, it } from 'vitest';
 import { parseHR, parseRSC, parseTreadmill, reasonOf } from '../src/sensors.js';
-import { buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
+import { nearRoute, readDirectory, readTile, tileId } from '../src/footprints.js';
+import { pastPace, buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
 import { Run } from '../src/run.js';
 import { buildQuery, parseOSM } from '../src/osm.js';
 
@@ -199,5 +200,34 @@ describe('ponds, tracks and football fields', () => {
       { type: 'way', tags: { leisure: 'pitch', sport: 'american_football' }, geometry: g([0, 0], [0, 9], [9, 9], [0, 0]) }] }, (p) => ({ x: p.lon, z: p.lat }));
     expect(r.water.map((w) => [w.pts.length, w.holes.length])).toEqual([[4, 1]]);
     expect(r.areas.map((a) => a.kind)).toEqual(['track', 'football']);
+  });
+});
+
+describe('racing earlier runs', () => {
+  const race = { name: 'A', date: '2026-01-01', points: Array.from({ length: 50 }, (_, i) => [42 + i * 0.0002, -87, 200, i * 6]) };
+  it('stretches an earlier run from start to finish', () => {
+    const p = pastPace([[2, 5], [502, 105], [1002, 305]], 2000);
+    expect(p.total).toBe(300); expect(p.distanceAt(100)).toBeCloseTo(1000); expect(p.timeAt(1000)).toBeCloseTo(100); expect(p.distanceAt(999)).toBe(2000); expect(p.distanceAt(0)).toBe(0);
+  });
+  it('keeps good earlier runs, drops broken ones, and still reads old files', () => {
+    const r = raceRoute({ ...race, past: [{ date: '2020-05-01', run: [[0, 0], [1000, 400]] }, { date: 'x', run: [[0, 0], [5, 'a']] }, null] });
+    expect(r.past.map((p) => p.date)).toEqual(['2020-05-01']); expect(raceRoute(race).past).toEqual([]);
+  });
+});
+
+describe('building outlines', () => {
+  it('numbers tiles along the curve', () => { expect([tileId(0, 0, 0), tileId(1, 0, 0), tileId(1, 0, 1), tileId(1, 1, 1), tileId(1, 1, 0), tileId(2, 0, 0)]).toEqual([0, 1, 2, 3, 4, 5]); expect(tileId(12, 3423, 1763)).toBe(19078479); });
+  it('reads a directory', () => expect(readDirectory(new Uint8Array([2, 5, 3, 1, 1, 10, 20, 1, 0]))).toEqual([{ id: 5, run: 1, size: 10, at: 0 }, { id: 8, run: 1, size: 20, at: 10 }]));
+  it('reads an outline and its floors from a tile', () => {
+    const text = (s) => [...new TextEncoder().encode(s)], part = (f, b) => [f * 8 + 2, b.length, ...b];
+    const square = [9, 0, 0, 26, 20, 0, 0, 20, 19, 0, 15], feature = [...part(2, [0, 0]), 24, 3, ...part(4, square)];
+    const layer = [...part(1, text('building')), ...part(2, feature), ...part(3, text('num_floors')), ...part(4, [48, 4]), 40, 100];
+    const [b, ...rest] = readTile(new Uint8Array(part(3, layer)), 'building');
+    expect(rest).toEqual([]); expect(b.tags).toEqual({ num_floors: 2 }); expect(b.pts).toEqual([[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1]]);
+  });
+  it('does not trust tall guesses', () => expect(nearRoute([{ pts: [{ x: 9, z: 0 }], tags: { height: 33, '@height_source': 'Microsoft ML Buildings' } }], { n: 1, x: [0], z: [0] })[0].height).toBe(12));
+  it('keeps what is near the course, closest first', () => {
+    const at = (x) => [{ x, z: 0 }, { x: x + 5, z: 0 }, { x, z: 5 }], route = { n: 3, x: [0, 0, 0], z: [0, 5, 10] };
+    expect(nearRoute([{ pts: at(100), tags: {} }, { pts: at(20), tags: { height: 9 } }, { pts: at(900), tags: {} }, { pts: at(30), tags: { is_underground: true } }], route).map((b) => b.height)).toEqual([9, 6.5]);
   });
 });

@@ -1,4 +1,5 @@
 // Real surroundings from OpenStreetMap, through the public Overpass API.
+import { fetchBuildings, fetchForest } from './footprints.js';
 import { makeProjection } from './route.js';
 
 /** Whether a point lies in an outline. */
@@ -107,7 +108,18 @@ export function parseOSM(json, project) {
   return out;
 }
 
+/** Everything around the course. `partial` names what is missing when a source fails. */
 export async function fetchSurroundings(route) {
+  const [osm, houses, forest] = await Promise.allSettled([fetchOSM(route), fetchBuildings(route), fetchForest(route)]);
+  if (osm.status === 'rejected' && houses.status === 'rejected') throw osm.reason;
+  const map = osm.status === 'fulfilled' ? osm.value : parseOSM({}, route.project);
+  if (houses.status === 'fulfilled') map.buildings = houses.value;
+  if (forest.status === 'fulfilled') map.woods.push(...forest.value);
+  map.partial = [[osm, 'roads and parks'], [houses, 'some of the houses'], [forest, 'some of the woods']].filter(([r]) => r.status === 'rejected').map(([r, what]) => `${what} (${r.reason.message})`).join(' or ');
+  return map;
+}
+
+async function fetchOSM(route) {
   const res = await fetch(ENDPOINT, {
     method: 'POST', body: new URLSearchParams({ data: buildQuery(route.geo) }), signal: AbortSignal.timeout(50000),
   });
