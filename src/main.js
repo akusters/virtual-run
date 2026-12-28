@@ -187,6 +187,7 @@ async function connect(showAll) {
     const why = err.message ? ` Reason given: ${err.message}.`.replace('..', '.') : ' The browser gave no reason.';
     if (err.stage === 'pick') {
       note(err.name === 'NotFoundError' || /cancel/i.test(err.message) ? 'No device chosen.'
+        : err.message === '2' ? `No device was chosen, or Bluetooth is off or not allowed for this browser. If no list opened, check Bluetooth in the iPad’s Settings. If the ${type} was not in the list, try “${$('connectAll').textContent.trim()}”.`
         : `Could not get a device from the list.${why} Check that this browser is allowed to use Bluetooth in the iPad’s Settings, then try “${$('connectAll').textContent.trim()}”.`);
     } else note(`Found the ${type}, but could not connect to it.${why} ${type === 'watch' ? 'Close Virtual Run on the watch, open it again, and retry from its pairing screen.' : 'Turn it off and on, then retry.'}`);
   }

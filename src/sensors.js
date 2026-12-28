@@ -1,9 +1,11 @@
 // Bluetooth LE sensors: a Garmin watch in Virtual Run mode (pace/cadence/HR)
 // and treadmills that speak the standard Fitness Machine Service.
 
-export const RSC = 0x1814, RSC_MEASUREMENT = 0x2a53;
-export const HR = 0x180d, HR_MEASUREMENT = 0x2a37;
-export const FTMS = 0x1826, TREADMILL_DATA = 0x2acd;
+// Full-length ids: Bluefy on iPad refuses the short numeric form with a bare "2" and never opens its list.
+const uuid = (short) => `0000${short}-0000-1000-8000-00805f9b34fb`;
+export const RSC = uuid('1814'), RSC_MEASUREMENT = uuid('2a53');
+export const HR = uuid('180d'), HR_MEASUREMENT = uuid('2a37');
+export const FTMS = uuid('1826'), TREADMILL_DATA = uuid('2acd');
 
 export function parseRSC(v) {
   const speed = v.getUint16(1, true) / 256; // m/s
