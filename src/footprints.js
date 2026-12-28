@@ -52,8 +52,8 @@ export function readDirectory(bytes) {
   return list;
 }
 
-/** Outlines in one layer of a vector tile, as fractions of the tile. */
-export function readTile(bytes, wanted) {
+/** Outlines in one layer of a vector tile, or its lines, as fractions of the tile. */
+export function readTile(bytes, wanted, lines = false) {
   const out = [];
   new Reader(bytes).each((f, layer) => {
     if (f !== 3) return;
@@ -69,12 +69,15 @@ export function readTile(bytes, wanted) {
         if (k === 1) id = v; else if (k === 3) type = v; else if (k === 4) shape = v;
         else if (k === 2) while (v.i < v.end) { const a = v.num(); tags[keys[a]] = values[v.num()]; }
       });
-      if (type !== 3 || !shape) continue;
+      if (type !== (lines ? 2 : 3) || !shape) continue;
       let x = 0, y = 0, ring = []; const rings = [], step = () => { const v = shape.num(); return v % 2 ? -(v + 1) / 2 : v / 2; };
       while (shape.i < shape.end) {
         const c = shape.num(), n = c >> 3;
-        if ((c & 7) === 7) { rings.push(ring); ring = []; } else for (let i = 0; i < n; i++) { x += step(); y += step(); ring.push([x / extent, y / extent]); }
+        if ((c & 7) === 7) { rings.push(ring); ring = []; continue; }
+        if (lines && (c & 7) === 1 && ring.length) { rings.push(ring); ring = []; }
+        for (let i = 0; i < n; i++) { x += step(); y += step(); ring.push([x / extent, y / extent]); }
       }
+      if (lines) { for (const pts of [...rings, ring]) if (pts.length > 1) out.push({ id: tags.id ?? id, tags, pts }); continue; }
       // Outer rings turn one way, and the holes that follow them the other.
       for (const pts of rings) { let area = 0; pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; area += p[0] * q[1] - q[0] * p[1]; }); if (pts.length < 3) continue; if (area > 0) out.push({ id: tags.id ?? id, tags, pts, holes: [], area }); else out[out.length - 1]?.holes.push(pts); }
     }
@@ -91,7 +94,7 @@ const newest = () => (release ??= get(`${BUCKET}?list-type=2&prefix=tiles/&delim
 }).catch((e) => { release = null; throw e; }));
 
 /** Calls each(outline) for one layer of the tiles along the route, with outlines in route metres. */
-async function outlines(route, file, layer, z, pad, each) {
+async function outlines(route, file, layer, z, pad, each, lines) {
   const url = `${BUCKET}tiles/${await newest()}/${file}.pmtiles`, head = await get(url, 0, 16384), view = new DataView(head), num = (i) => Number(view.getBigUint64(i, true));
   const root = readDirectory(await unzip(head.slice(num(8), num(8) + num(16)))), leaves = num(40), data = num(56), known = new Map();
   const find = async (id) => {
@@ -117,7 +120,7 @@ async function outlines(route, file, layer, z, pad, each) {
       const [tx, ty] = queue.pop(), e = await find(tileId(z, tx, ty));
       if (!e) continue;
       const place = ([u, v]) => route.project({ lat: (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI, lon: ((tx + u) / n) * 360 - 180 });
-      const list = readTile(await unzip(await get(url, data + e.at, e.size)), layer), seen = new Map();
+      const list = readTile(await unzip(await get(url, data + e.at, e.size)), layer, lines), seen = new Map();
       for (const b of list) { const part = seen.get(b.id) ?? 0; seen.set(b.id, part + 1); each(b, part, place); }
     }
   }));
@@ -136,6 +139,43 @@ export async function fetchBuildings(route) {
 export async function fetchForest(route) {
   const out = [];
   await outlines(route, 'base', 'land_cover', 13, 0.12, (f, part, place) => { if (f.tags.subtype === 'forest') out.push({ pts: f.pts.map(place), holes: f.holes.map((h) => h.map(place)) }); });
+  return out;
+}
+
+/** A quick test for whether a point lies within `far` metres of the course. */
+export function nearness(route) {
+  const cells = new Map(), C = 90; for (let i = 0; i < route.n; i += 3) { const k = `${Math.floor(route.x[i] / C)},${Math.floor(route.z[i] / C)}`; if (!cells.has(k)) cells.set(k, []); cells.get(k).push(i); }
+  return (p, far) => {
+    const r = Math.ceil(far / C), u = Math.floor(p.x / C), v = Math.floor(p.z / C);
+    for (let a = u - r; a <= u + r; a++) for (let b = v - r; b <= v + r; b++) for (const i of cells.get(`${a},${b}`) ?? []) if ((p.x - route.x[i]) ** 2 + (p.z - route.z[i]) ** 2 < far * far) return true;
+    return false;
+  };
+}
+
+const STREETS = { motorway: 14, trunk: 13, primary: 12, secondary: 10, tertiary: 9, residential: 8, unclassified: 8, living_street: 8, service: 4, pedestrian: 4 }, PATHS = { footway: 1.8, path: 1.8, cycleway: 3 };
+const GROUNDS = { park: 'park', grass: 'park', garden: 'park', pitch: 'pitch', playground: 'playground', golf_course: 'course', fairway: 'fairway', green: 'green', tee: 'tee', bunker: 'bunker', parking: 'parking' };
+
+/** Streets, paths, parks and car parks, for when the map server that knows more does not answer. */
+export async function fetchStreets(route) {
+  const out = { roads: [], paths: [], areas: [], water: [] }, near = nearness(route);
+  /** The stretches of a line that lie close to the course, with points no more than 25 m apart. */
+  const stretches = (pts, far) => {
+    const all = [pts[0]], runs = []; let run = [];
+    for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 25) || 1; for (let k = 1; k <= n; k++) all.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n }); }
+    for (const p of all) if (near(p, far)) run.push(p); else { if (run.length > 1) runs.push(run); run = []; }
+    if (run.length > 1) runs.push(run); return runs;
+  };
+  const areas = new Map(), ground = (kindOf) => (f, part, place) => { const kind = kindOf(f.tags); if (!kind) return; const key = `${f.id}/${part}`; if ((areas.get(key)?.area ?? 0) < f.area) areas.set(key, { kind, area: f.area, pts: f.pts.map(place) }); };
+  await Promise.all([
+    outlines(route, 'transportation', 'segment', 14, 0.05, (f, part, place) => {
+      const { subtype, class: kind, subclass } = f.tags; if (subtype !== 'road' || /sidewalk|crosswalk/.test(subclass ?? '')) return;
+      if (STREETS[kind]) for (const pts of stretches(f.pts.map(place), 170)) out.roads.push({ pts, width: STREETS[kind] }); else if (PATHS[kind]) for (const pts of stretches(f.pts.map(place), 80)) out.paths.push({ pts, width: PATHS[kind] });
+    }, true),
+    outlines(route, 'base', 'land_use', 13, 0.05, ground((t) => GROUNDS[t.class] ?? null)),
+    outlines(route, 'base', 'infrastructure', 13, 0.05, ground((t) => (t.class === 'parking' ? 'parking' : null))),
+    outlines(route, 'base', 'water', 13, 0.05, (f, part, place) => { if (/^(pond|reservoir|basin)$/.test(f.tags.class)) { const pts = f.pts.map(place); if (pts.some((p) => near(p, 220))) out.water.push({ pts, holes: f.holes.map((h) => h.map(place)) }); } }),
+  ]);
+  for (const { kind, pts } of areas.values()) if (pts.some((p) => near(p, 200))) out.areas.push({ kind, pts });
   return out;
 }
 

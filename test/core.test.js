@@ -7,7 +7,7 @@ import { LANDMARKS } from '../src/landmarks.js';
 import { OVERPASSES, SIGHTS } from '../src/sights.js';
 import { Ground } from '../src/world.js';
 import { parseHR, parseRSC, parseTreadmill, reasonOf } from '../src/sensors.js';
-import { nearRoute, readDirectory, readTile, tileId } from '../src/footprints.js';
+import { nearness, nearRoute, readDirectory, readTile, tileId } from '../src/footprints.js';
 import { pastPace, buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
 import { Run } from '../src/run.js';
 import { buildQuery, parseOSM } from '../src/osm.js';
@@ -231,6 +231,13 @@ describe('building outlines', () => {
     expect(rest).toEqual([]); expect(b.tags).toEqual({ num_floors: 2 }); expect(b.pts).toEqual([[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1]]);
   });
   it('does not trust tall guesses', () => expect(nearRoute([{ pts: [{ x: 9, z: 0 }], tags: { height: 33, '@height_source': 'Microsoft ML Buildings' } }], { n: 1, x: [0], z: [0] })[0].height).toBe(12));
+  it('knows what is close to the course', () => { const near = nearness({ n: 4, x: [0, 0, 0, 400], z: [0, 0, 0, 0] }); expect([near({ x: 0, z: 150 }, 170), near({ x: 0, z: 180 }, 170), near({ x: 390, z: 5 }, 20), near({ x: 200, z: 0 }, 90)]).toEqual([true, false, true, false]); });
+  it('reads lines from a tile', () => {
+    // One layer "a" holding one line from (1,1) to (3,1) of an extent of 4.
+    const shape = [9, 2, 2, 10, 4, 0], feature = [24, 2, 34, shape.length, ...shape], layer = [10, 1, 97, 18, feature.length, ...feature, 40, 4];
+    expect(readTile(new Uint8Array([26, layer.length, ...layer]), 'a', true)[0].pts).toEqual([[0.25, 0.25], [0.75, 0.25]]);
+    expect(readTile(new Uint8Array([26, layer.length, ...layer]), 'a')).toEqual([]);
+  });
   it('keeps what is near the course, closest first', () => {
     const at = (x) => [{ x, z: 0 }, { x: x + 5, z: 0 }, { x, z: 5 }], route = { n: 3, x: [0, 0, 0], z: [0, 5, 10] };
     expect(nearRoute([{ pts: at(100), tags: {} }, { pts: at(20), tags: { height: 9 } }, { pts: at(900), tags: {} }, { pts: at(30), tags: { is_underground: true } }], route).map((b) => b.height)).toEqual([9, 6.5]);

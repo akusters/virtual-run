@@ -1,5 +1,5 @@
 // Real surroundings from OpenStreetMap, through the public Overpass API.
-import { fetchBuildings, fetchForest } from './footprints.js';
+import { fetchBuildings, fetchForest, fetchStreets } from './footprints.js';
 import { keptData } from './kept.js';
 import { makeProjection } from './route.js';
 
@@ -110,15 +110,17 @@ export function parseOSM(json, project) {
 }
 
 /** Everything around the course. `partial` names what is missing when a source fails. */
-export const fetchSurroundings = (route) => keptData(`map 1 ${route.geo.map((p) => `${p.lat},${p.lon}`).join(' ')}`, () => gather(route), (map) => !map.partial);
+export const fetchSurroundings = (route) => keptData(`map 2 ${route.geo.map((p) => `${p.lat},${p.lon}`).join(' ')}`, () => gather(route), (map) => !map.partial);
 
 async function gather(route) {
-  const [osm, houses, forest] = await Promise.allSettled([fetchOSM(route), fetchBuildings(route), fetchForest(route)]);
+  let more = null; const rich = fetchOSM(route), spare = rich.catch(() => fetchStreets(route).then((m) => { more = m; }, () => {}));
+  const [osm, houses, forest] = await Promise.allSettled([rich, fetchBuildings(route), fetchForest(route), spare]);
   if (osm.status === 'rejected' && houses.status === 'rejected') throw osm.reason;
   const map = osm.status === 'fulfilled' ? osm.value : parseOSM({}, route.project);
   if (houses.status === 'fulfilled') map.buildings = houses.value;
   if (forest.status === 'fulfilled') map.woods.push(...forest.value);
-  map.partial = [[osm, 'roads and parks'], [houses, 'some of the houses'], [forest, 'some of the woods']].filter(([r]) => r.status === 'rejected').map(([r, what]) => `${what} (${r.reason.message})`).join(' or ');
+  if (more) { Object.assign(map, more); map.plain = true; }
+  map.partial = [[osm, map.plain ? 'small details such as benches and fences' : 'roads and parks'], [houses, 'some of the houses'], [forest, 'some of the woods']].filter(([r]) => r.status === 'rejected').map(([r, what]) => `${what} (${r.reason.message})`).join(' or ');
   return map;
 }
 

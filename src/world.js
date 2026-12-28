@@ -227,8 +227,8 @@ export class World {
     };
     this.matShoulder = lay(0xb5a88f, 1, tex.gravel, 5); this.matRoad = lay(0xc4c3bd, 2, tex.asphalt, 15); this.matPath = lay(0xb4b4b2, 3, tex.asphalt, 15);
     this.matLine = lay(0xe9e6da, 4); this.matYellow = lay(0xd9a935, 4);
-    this.matArea = { course: lay(0x8b9a5e, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4),
-      park: lay(0x93a660, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), track: lay(0xb9614a, 2), beach: lay(new THREE.Color(1.6, 1.75, 1.9), 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
+    this.matArea = { course: lay(0x75864c, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4),
+      park: lay(0x788b4c, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), track: lay(0xb9614a, 2), beach: lay(new THREE.Color(1.6, 1.75, 1.9), 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
     this.matSolid = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true }); this.matWalk = lay(0xb9b4a8, 1);
     const [tuft, tuftMat] = tuftModel(tex);
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
@@ -332,6 +332,7 @@ export class World {
 
   /** Bridges the course runs under. */
   addOverpasses(route) {
+    this.decks = [];
     const g = this.ground, set = new Map(), M = this.matOver ??= Object.fromEntries(Object.entries({ stone: 0xbdb8ac, road: 0x4b4d50, steel: 0x59646a, rust: 0x5a4a42, pane: 0x8fb0bd, white: 0xe6e4dc }).map(([k, c]) => [k, new THREE.MeshLambertMaterial({ color: c })])), bank = this.matArea.park;
     const put = (m, geo) => { if (!set.has(m)) set.set(m, []); set.get(m).push(geo.index ? geo.toNonIndexed() : geo); };
     for (const b of OVERPASSES) {
@@ -360,6 +361,7 @@ export class World {
         const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.computeVertexNormals(); put(bank, geo);
         if (b.style !== 'foot') { const m = Math.hypot(run - 1, T - e), lay = new THREE.BoxGeometry(W - 3, 0.12, m).rotateX(k * Math.atan2(T - e, run - 1)).rotateY(turn), [x, z] = at(s + k * (run + 1) / 2); put(M.road, lay.translate(x, (T + e) / 2 + 0.05, z)); }
       }
+      this.decks.push({ x: mx, z: mz, ux, uz, half: (high ? L / 2 : Math.max(-s0, s1)) + 1, wide: W / 2 + 3 });
       this.tracks.add([-1, 1].map((k) => { const [x, z] = at(k * (high ? L / 2 : L / 2 + 18)); return { x, z }; }), W / 2 + 3);
     }
     for (const [m, list] of set) { const mesh = new THREE.Mesh(mergeGeometries(list), m); mesh.castShadow = mesh.receiveShadow = true; this.group.add(mesh); }
@@ -442,6 +444,15 @@ export class World {
     this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => l.covers?.some((s) => s.hit(b.pts.reduce((a, p) => a + p.x, 0) / b.pts.length, b.pts.reduce((a, p) => a + p.z, 0) / b.pts.length)) || (b.hit(l.x, l.z) && (l.keepOff || bestBox(b.pts).area < 160)) || (l.keepOff && b.pts.every((p) => Math.hypot(p.x - l.x, p.z - l.z) < l.keepOff))));
     // The bridge's own towers are mapped as buildings too.
     this.map.buildings = this.map.buildings.filter((b) => !this.ground.bridges?.some((k) => b.pts.some((p) => { const [s, o, l] = Ground.onDeck(k, p.x, p.z); return s > -5 && s < l + 5 && Math.abs(o) < k.half + 9; })));
+    // Roads that cross on a bridge must not also lie across the course.
+    const under = (p) => (this.decks ?? []).some((d) => { const s = (p.x - d.x) * d.ux + (p.z - d.z) * d.uz, o = (p.x - d.x) * d.uz - (p.z - d.z) * d.ux; return Math.abs(s) < d.half && Math.abs(o) < d.wide; });
+    if (this.decks?.length) for (const k of ['roads', 'paths']) map[k] = map[k].flatMap((r) => {
+      const runs = [[]], pts = []; r.pts.forEach((p, i) => { const a = r.pts[i - 1]; if (a) { const n = Math.ceil(Math.hypot(p.x - a.x, p.z - a.z) / 5); for (let j = 1; j < n; j++) { const q = { x: a.x + ((p.x - a.x) * j) / n, z: a.z + ((p.z - a.z) * j) / n }; if (under(q) !== under(a) || under(q) !== under(p)) pts.push(q); } } pts.push(p); });
+      const u = r.pts.at(-1), v = r.pts[0], l = Math.hypot(u.x - v.x, u.z - v.z) || 1, along = (this.decks ?? []).some((d) => Math.abs((u.x - v.x) * d.ux + (u.z - v.z) * d.uz) / l > 0.6 && r.pts.some((p) => under(p)));
+      if (!along && !pts.some(under)) return [r]; if (!along) return [r]; // the way beneath stays whole
+      for (const p of pts) if (under(p)) { if (runs.at(-1).length) runs.push([]); } else runs.at(-1).push(p);
+      return runs.filter((x) => x.length > 1).map((x) => ({ ...r, pts: x }));
+    });
     for (const r of map.roads) this.tracks.add(r.pts, r.width / 2);
     this.addRibbon(map.roads, this.matRoad, 0.1);
     // A path under the course itself would only flicker through it.
@@ -593,8 +604,8 @@ export class World {
         font(g, 34); const lines = ['']; for (const w of name.split(' ')) { const t = `${lines[lines.length - 1]} ${w}`.trim(); if (g.measureText(t).width > 164 && lines[lines.length - 1]) lines.push(w); else lines[lines.length - 1] = t; }
         lines.slice(0, 4).forEach((t, i) => g.fillText(t, 96, 512 + (i - (Math.min(4, lines.length) - 1)) * 36, 172));
       });
-      const cloth = new THREE.PlaneGeometry(W, H, 6, 1), p = cloth.attributes.position; for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getX(i) / W + 0.5) * 5) * 0.05); cloth.computeVertexNormals();
-      const mat = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.12 });
+      const face = (back) => { const c = new THREE.PlaneGeometry(W, H, 6, 1); if (back) c.rotateY(Math.PI); const p = c.attributes.position; for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getX(i) / W + 0.5) * 5) * 0.05); c.computeVertexNormals(); return c; }, cloth = mergeGeometries([face(false), face(true)]); // printed on both sides
+      const mat = new THREE.MeshLambertMaterial({ map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.12 });
       for (const side of [-1, 1]) {
         const s = this.spot(d, side * 3.95); if (this.ground.distanceToRoute(s.x, s.z, 8) < 3) continue; // another stretch of the course runs there
         const ux = Math.cos(s.a), uz = -Math.sin(s.a), flag = own(new THREE.Mesh(cloth, mat)); flag.castShadow = true;

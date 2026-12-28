@@ -60,6 +60,8 @@ Each point is latitude, longitude, elevation in metres, and seconds since the st
 - `npm test` runs the unit tests
 - `npm run build` writes the published page to `docs/index.html`; commit it to publish
 
+If `overpass-api.de` does not answer, streets, paths, parks and car parks come from Overture Maps too.
+
 Buildings and forest come from [Overture Maps](https://overturemaps.org), which adds outlines traced from aerial images to OpenStreetMap's buildings, and forest seen by satellite.
 
 A race file can hold earlier runs of the same race: give a race `past: [{ "date": "2024-01-01", "run": [[metres, seconds], ...] }]` and every one of them runs beside you.
