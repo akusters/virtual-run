@@ -210,14 +210,82 @@ world.motion = !$('steady').checked;
 
 let wakeLock;
 const keepAwake = async () => { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not critical */ } };
-document.addEventListener('visibilitychange', () => { if (running && !document.hidden) keepAwake(); });
+document.addEventListener('visibilitychange', () => { if ((running || tour) && !document.hidden) keepAwake(); });
+
+const credits = () => [route.map && 'Map data © OpenStreetMap contributors', route.terrain && 'Elevation: Terrain Tiles, USGS 3DEP and others'].filter(Boolean).join('. ');
+
+/* ---------- course preview ---------- */
+
+let tour = null;
+$('preview').onclick = () => {
+  // About a minute and a half for any course, within a speed the scenery can keep up with.
+  tour = { d: 0, playing: true, speed: Math.max(45, Math.min(130, route.length / 90)), rate: 1, jump: true, seen: 0 };
+  document.body.classList.replace('setup', 'preview');
+  $('tourName').textContent = route.name; $('tourRate').textContent = 'Speed 1×';
+  $('tourPlay').focus({ preventScroll: true }); keepAwake();
+};
+function endTour() {
+  if (!tour) return;
+  tour = null; world.flying(false); wakeLock?.release(); wakeLock = null;
+  document.body.classList.replace('preview', 'setup'); $('preview').focus({ preventScroll: true });
+}
+$('tourExit').onclick = endTour;
+$('tourPlay').onclick = () => {
+  if (tour.d >= route.length) { tour.d = 0; tour.jump = true; tour.playing = true; } else tour.playing = !tour.playing;
+};
+$('tourRate').onclick = () => { tour.rate = { 1: 2, 2: 0.5, 0.5: 1 }[tour.rate]; $('tourRate').textContent = `Speed ${tour.rate === 0.5 ? '½' : tour.rate}×`; };
+$('seek').oninput = (e) => { if (tour) { tour.d = (e.target.value / 1000) * route.length; tour.jump = true; } };
+
+function flyTour(dt, now) {
+  if (tour.playing) {
+    tour.d = Math.min(route.length, tour.d + tour.speed * tour.rate * Math.min(dt, 0.1));
+    if (tour.d >= route.length) tour.playing = false;
+  }
+  world.placeGhost(null); world.hover(tour.d, dt, tour.jump); tour.jump = false;
+  if (now - tour.seen < 60) return; // the numbers need not change every frame
+  tour.seen = now;
+  const spot = route.at(Math.min(tour.d, route.length - 0.01));
+  $('tourDist').textContent = (tour.d / unit.metres).toFixed(2); $('tourUnit').textContent = `of ${(route.length / unit.metres).toFixed(2)} ${unit.label}`;
+  $('tourHigh').hidden = $('tourSteep').hidden = !route.hasElevation;
+  $('tourElev').textContent = Math.round(spot.y * (unit === MI ? 3.28084 : 1)); $('tourElevUnit').textContent = unit === MI ? 'ft elevation' : 'm elevation';
+  $('tourGrade').textContent = `${(Math.round(route.grade(tour.d, 60) * 2) / 2).toFixed(1)}%`;
+  $('tourPlay').textContent = tour.playing ? 'Pause' : tour.d >= route.length ? 'Replay' : 'Play';
+  $('tourCredit').textContent = credits() || 'Showing invented scenery. Tap Load real scenery in setup first to see the real lake, hills, buildings and roads.';
+  if (document.activeElement !== $('seek') || tour.playing) $('seek').value = Math.round((tour.d / route.length) * 1000);
+  $('seek').setAttribute('aria-valuetext', `${(tour.d / unit.metres).toFixed(1)} ${unit.label}`);
+  drawProfile($('tourProfile'), tour.d, null); drawPlan();
+}
+
+/** The whole course from straight above, north up. */
+function drawPlan() {
+  const c = $('plan'), k = Math.min(devicePixelRatio, 2), S = c.clientWidth, g = c.getContext('2d');
+  if (c.width !== Math.round(S * k)) c.width = c.height = Math.round(S * k);
+  if (tour.box?.route !== route) {
+    const b = { route, x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
+    for (let i = 0; i < route.n; i++) { b.x0 = Math.min(b.x0, route.x[i]); b.x1 = Math.max(b.x1, route.x[i]); b.z0 = Math.min(b.z0, route.z[i]); b.z1 = Math.max(b.z1, route.z[i]); }
+    tour.box = b;
+  }
+  const { x0, x1, z0, z1 } = tour.box, f = (S - 36) / Math.max(x1 - x0, z1 - z0, 1), X = (x) => S / 2 + (x - (x0 + x1) / 2) * f, Y = (z) => S / 2 + (z - (z0 + z1) / 2) * f;
+  g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, S, S); g.lineJoin = g.lineCap = 'round';
+  const trace = (to, colour, width) => {
+    g.strokeStyle = colour; g.lineWidth = width; g.beginPath();
+    for (let i = 0; i < to; i += 4) g.lineTo(X(route.x[i]), Y(route.z[i]));
+    const p = route.at(Math.min((to - 1) * route.step, route.length - 0.01)); g.lineTo(X(p.x), Y(p.z)); g.stroke();
+  };
+  trace(route.n, 'rgb(183 200 204 / .6)', 3);
+  trace(Math.max(1, Math.min(route.n, Math.floor(tour.d / route.step) + 1)), '#ff8a4c', 4);
+  const p = route.at(Math.min(tour.d, route.length - 0.01));
+  g.fillStyle = '#f4f1e8'; g.beginPath(); g.arc(X(p.x), Y(p.z), 7, 0, 7); g.fill();
+}
+
+/* ---------- the run ---------- */
 
 $('start').onclick = () => {
   run = new Run(route.length);
   run.source = source; run.calibration = store.get('calibration', 1);
   run.manualSpeed = source === 'manual' ? store.get('manualSpeed', fromDisplay(unit === MI ? 6 : 10)) : 0;
   $('credit').hidden = !route.map && !route.terrain;
-  $('credit').textContent = [route.map && 'Map data © OpenStreetMap contributors', route.terrain && 'Elevation: Terrain Tiles, USGS 3DEP and others'].filter(Boolean).join('. ');
+  $('credit').textContent = credits();
   belt = null; $('full').hidden = !document.fullscreenEnabled;
   running = true; shownGrade = null; world.look = null;
   document.body.classList.remove('setup');
@@ -257,6 +325,8 @@ function nudge(by) {
 $('slower').onclick = () => nudge(-0.1);
 $('faster').onclick = () => nudge(0.1);
 addEventListener('keydown', (e) => {
+  if (tour && e.key === 'Escape') endTour();
+  if (tour && e.key === ' ' && e.target.tagName !== 'BUTTON') { $('tourPlay').click(); e.preventDefault(); }
   if (!running || e.target.tagName === 'INPUT') return;
   if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { nudge(e.key === 'ArrowUp' ? 0.1 : -0.1); e.preventDefault(); }
   if (e.key === ' ' && e.target.tagName !== 'BUTTON') { $('pause').click(); e.preventDefault(); }
@@ -314,11 +384,12 @@ function updateHud(now) {
     ?? (run.signalLost(now) ? (sensors[run.source] ? (run.distance ? 'Signal lost. Waiting for your pace.' : 'Waiting for pace. Start the activity on your device.') : 'No sensor connected. Tap Set by hand, or end the run to connect one.') : null);
   $('alert').hidden = !text;
   if (text && $('alert').textContent !== text) $('alert').textContent = text;
-  drawProfile();
+  drawProfile($('profile'), run.distance, route.ghost ? route.ghost.distanceAt(run.time) : null);
 }
 
-function drawProfile() {
-  const c = $('profile'), k = Math.min(devicePixelRatio, 2), W = c.clientWidth, H = c.clientHeight, g = c.getContext('2d');
+/** Hill profile, filled up to `done`, with a hollow marker for the recorded runner. */
+function drawProfile(c, done, gd) {
+  const k = Math.min(devicePixelRatio, 2), W = c.clientWidth, H = c.clientHeight, g = c.getContext('2d');
   if (c.width !== Math.round(W * k)) { c.width = Math.round(W * k); c.height = Math.round(H * k); }
   g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
   let lo = Infinity, hi = -Infinity;
@@ -330,13 +401,13 @@ function drawProfile() {
     g.lineTo(to, Y((to / W) * route.length)); g.lineTo(to, H); g.fill();
   };
   g.fillStyle = 'rgb(183 200 204 / .32)'; path(W);
-  const x = (run.distance / route.length) * W;
+  const x = (done / route.length) * W;
   g.fillStyle = '#ff8a4c'; path(x);
-  if (route.ghost) { // recorded runner: hollow marker
-    const gd = route.ghost.distanceAt(run.time), gx = (gd / route.length) * W;
+  if (gd !== null) {
+    const gx = (gd / route.length) * W;
     g.strokeStyle = '#ff8a4c'; g.lineWidth = 3; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, gx)), Y(gd), 8, 0, 7); g.stroke();
   }
-  g.fillStyle = '#f4f1e8'; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, x)), Y(run.distance), 8, 0, 7); g.fill();
+  g.fillStyle = '#f4f1e8'; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, x)), Y(done), 8, 0, 7); g.fill();
 }
 
 function layout() { world.resize(innerWidth, innerHeight); }
@@ -353,6 +424,8 @@ function frame(now) {
     world.render(run.distance, run.paused ? 0 : run.speed, cad, dt);
     updateHud(now);
     if (run.finished) finish();
+  } else if (tour) {
+    flyTour(dt, now);
   } else if (!run) {
     // Slow drift along the route behind the setup panel.
     if (world.motion) idle = (idle + dt * 1.2) % route.length;

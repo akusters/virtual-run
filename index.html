@@ -41,7 +41,10 @@
     <label><input type="checkbox" id="metric"> Kilometres</label>
     <label><input type="checkbox" id="steady"> Steady camera (no head bob)</label>
   </section>
-  <button id="start" class="primary">Start run</button>
+  <div id="go">
+    <button id="preview">Preview course</button>
+    <button id="start" class="primary">Start run</button>
+  </div>
 </main>
 
 <div id="hud">
@@ -70,6 +73,29 @@
       <button id="end">End run</button>
     </div>
     <canvas id="profile" aria-hidden="true"></canvas>
+  </div>
+</div>
+
+<div id="tour">
+  <div id="tourTop">
+    <h2 id="tourName"></h2>
+    <div class="stat"><b id="tourDist"></b><span id="tourUnit"></span></div>
+    <div class="stat" id="tourHigh"><b id="tourElev"></b><span id="tourElevUnit"></span></div>
+    <div class="stat" id="tourSteep"><b id="tourGrade"></b><span>grade</span></div>
+  </div>
+  <canvas id="plan" aria-hidden="true"></canvas>
+  <div id="tourBottom">
+    <p id="tourCredit" class="note"></p>
+    <div class="row">
+      <button id="tourPlay">Pause</button>
+      <button id="tourRate"></button>
+      <span class="gap"></span>
+      <button id="tourExit">Back to setup</button>
+    </div>
+    <div id="scrub">
+      <canvas id="tourProfile" aria-hidden="true"></canvas>
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Position on the course">
+    </div>
   </div>
 </div>
 

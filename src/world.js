@@ -537,6 +537,43 @@ export class World {
     this.ghost.userData.pose(s);
   }
 
+  /** Bird's-eye view of the course at distance d. A jump turns the camera at once. */
+  hover(d, dt, jump = false) {
+    if (!this.route) return;
+    const r = this.route, mean = (from, to) => { // averaging rounds off corners at flying speed
+      let x = 0, z = 0; for (let i = 0; i <= 12; i++) { const p = r.at(r.closed ? from + ((to - from) * i) / 12 : Math.max(0, Math.min(r.length, from + ((to - from) * i) / 12))); x += p.x / 13; z += p.z / 13; }
+      return { x, z };
+    };
+    if (this.guide?.parent !== this.group) {
+      const before = this.group.children.length, line = Array.from({ length: Math.ceil(r.n / 2) }, (_, i) => { const k = Math.min(r.n - 1, i * 2); return { x: r.x[k], z: r.z[k] }; });
+      this.addRibbon([{ pts: line, width: 3 }], this.matGuide ??= new THREE.MeshBasicMaterial({ color: 0xff7a35, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 }), 0.3);
+      this.guide = this.group.children[before];
+      this.pin = new THREE.Mesh(new THREE.ConeGeometry(3.2, 9, 20).rotateX(Math.PI), this.matPin ??= new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x555555 }));
+      this.group.add(this.pin);
+    }
+    this.flying(true);
+    const mid = mean(d - 45, d + 45), back = mean(d - 130, d - 20), fore = mean(d + 20, d + 130), gap = Math.hypot(fore.x - back.x, fore.z - back.z);
+    const heading = gap > 12 ? Math.atan2(fore.x - back.x, fore.z - back.z) : this.fly ?? 0; // hold steady through a turnaround
+    if (jump || this.fly == null) this.fly = heading;
+    this.fly += Math.atan2(Math.sin(heading - this.fly), Math.cos(heading - this.fly)) * (1 - Math.exp(-dt * 1.6));
+    const fx = Math.sin(this.fly), fz = Math.cos(this.fly), y = this.ground.height(mid.x, mid.z), p = r.at(d);
+    this.flyY = jump || this.flyY == null ? y : this.flyY + (y - this.flyY) * (1 - Math.exp(-dt * 2));
+    this.stream(mid.x + fx * 170, mid.z + fz * 170, 10);
+    this.pin.position.set(p.x, this.ground.height(p.x, p.z) + 6.5, p.z);
+    const ex = mid.x - fx * 105, ez = mid.z - fz * 105;
+    this.camera.position.set(ex, Math.max(this.flyY + 72, this.ground.height(ex, ez) + 30), ez);
+    this.camera.lookAt(mid.x + fx * 55, this.flyY, mid.z + fz * 55);
+    if (this.motion) { this.sky.material.uniforms.time.value += dt; this.matWater.uniforms.time.value += dt; }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /** The course line and pin belong to the flyover; blades and close shadows to the run. */
+  flying(on) {
+    if (this.guide) this.guide.visible = this.pin.visible = on;
+    this.tufts.visible = !on; this.sun.shadow.intensity = on ? 0 : 1;
+    if (!on) { this.fly = this.flyY = null; this.look = null; this.pitch = undefined; this.tuftAt = null; }
+  }
+
   render(d, speed, cadence, dt, budgetMs = 6) {
     if (!this.route) return;
     const r = this.route, p = r.at(d);

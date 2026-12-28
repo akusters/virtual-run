@@ -9,8 +9,9 @@ A first-person view of any GPX route that moves at your treadmill pace, using li
    - **iPad:** Safari has no Web Bluetooth, so use the free Bluefy browser. Set Auto-Lock to Never while running.
 2. Open a race file (below), or a GPX file exported from a Garmin Connect or Strava activity. If the file has times, you race that run: a runner in white on the road and a live gap.
 3. Optional: **Load real scenery**. This sends the route's coordinates to the public OpenStreetMap server `overpass-api.de` for buildings and roads, and requests map squares for the area from the [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) data set on AWS for hills, lakes and wide rivers. Golf courses and lighthouses come from the map data too. Nothing else leaves the browser.
-4. On the watch, open the **Virtual Run** activity and leave it on the pairing screen. Press **Connect**, then start the activity on the watch.
-5. Save the run on the watch. The app does not record or upload anything.
+4. Optional: **Preview course** flies over the whole route. Drag along the hill profile to jump to any point.
+5. On the watch, open the **Virtual Run** activity and leave it on the pairing screen. Press **Connect**, then start the activity on the watch.
+6. Save the run on the watch. The app does not record or upload anything.
 
 ## Speed sources
 
