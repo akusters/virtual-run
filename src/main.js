@@ -2,10 +2,12 @@ import '@fontsource/barlow-condensed/latin-500.css';
 import '@fontsource/barlow-condensed/latin-600.css';
 import '@fontsource/barlow-condensed/latin-700.css';
 import './style.css';
-import { buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from './route.js';
+import { buildRoute, parseGPX, parseRaces, pastPace, raceRoute, sampleRoute } from './route.js';
 import { bluetoothSupported, connectSensor } from './sensors.js';
 import { fetchSurroundings, MAX_OSM_LENGTH } from './osm.js';
+import { PUBLISHED, raceFacts } from './races.js';
 import { Run } from './run.js';
+import { Sound } from './sound.js';
 import { fetchTerrain } from './terrain.js';
 import { World } from './world.js';
 
@@ -22,6 +24,7 @@ const IOS = /iPad|iPhone/.test(navigator.userAgent) || (/Mac/.test(navigator.use
 let unit = store.get('metric', false) ? KM : MI;
 let route, run, running = false, source = store.get('source', 'watch'), live = {};
 const sensors = {}, statusText = {};
+const sound = new Sound();
 let world;
 try { world = new World($('view')); } catch {
   document.body.textContent = 'This browser could not start 3D graphics. Turn on hardware acceleration, or try Chrome or Edge.';
@@ -65,18 +68,20 @@ function raceLength(p) {
 }
 function pickRace(i) {
   try {
-    setRoute(raceRoute(races[i]));
+    const r = raceRoute(races[i]);
+    r.past = [...store.get(`mine.${key(r)}`, []).map((m) => ({ date: m.date, label: m.label, pace: pastPace(m.run, r.length) })).filter((m) => m.pace), ...r.past];
+    setRoute(r); markRace(i);
     $('routeNote').textContent = `${who()} Loading real scenery asks OpenStreetMap and two Amazon-hosted map services about this course.`;
-    markRace(i);
+    if (store.get('scenery', false)) $('map').onclick(); // they chose it before, and kept downloads open at once
   } catch (err) { $('routeNote').textContent = err.message; }
 }
 const SHIRTS = ['#f4f5f6', '#5aa9f0', '#ffd23f', '#ff7a59', '#6fd08c', '#c79bf2', '#ff9ecb', '#9fe3e0'];
-const year = (date) => date.slice(0, 4);
+const year = (date) => date.slice(0, 4), key = (r) => `${r.name} ${r.date ?? ''}`;
 /** The recorded runs to race: the one the course came from first, then the rest, newest first. */
 function rivals() {
   if (!route.ghost) return [];
   const all = [{ date: route.date ?? '', pace: route.ghost }, ...(store.get('allPast', true) ? route.past ?? [] : [])];
-  return all.slice(0, SHIRTS.length).map((r, i) => ({ ...r, year: year(r.date), color: SHIRTS[i] }));
+  return all.slice(0, SHIRTS.length).map((r, i) => ({ ...r, year: r.label ?? year(r.date), color: SHIRTS[i] }));
 }
 let selves = [];
 function setSelves() {
@@ -94,11 +99,13 @@ function markRace(i) {
 }
 
 function setRoute(r) {
-  world.load(r, unit); // first, so a bad file leaves the current route in place
+  world.load(r); // first, so a bad file leaves the current route in place
   route = r;
   setSelves();
   showFacts();
   $('map').hidden = !r.geo; $('map').disabled = false;
+  const facts = r.date ? raceFacts(r.name) : null; $('dayRow').hidden = !facts; $('about').hidden = !facts; $('about').textContent = facts ? `${facts.about}${facts.water.length && !PUBLISHED.test(r.name) ? ' Aid stations here are at likely spots, because the race does not publish theirs.' : ''}` : '';
+  offerResume();
 }
 
 $('file').onchange = async (e) => {
@@ -135,6 +142,7 @@ $('map').onclick = async () => {
   const [a, b] = await Promise.allSettled([land, town]);
   if (route !== target) return;
   if (b.status === 'fulfilled' && target.map !== b.value) { const again = target.map; target.map = b.value; if (again) showWorld(); else world.setMap(target.map); }
+  if (target.terrain || target.map) store.set('scenery', true);
   const got = [], missing = [];
   if (target.terrain) got.push(`real hills${target.terrain.hasWater ? ' and water' : ''}`); else missing.push(`hills and water (${a.reason.message})`);
   if (target.map) got.push(`${target.map.buildings.length} buildings and ${target.map.roads.length} roads${extras(target.map)}`); else missing.push(`buildings and roads (${b.reason.message})`);
@@ -149,7 +157,7 @@ function extras(map) {
 }
 
 function showWorld() {
-  world.load(route, unit, route.terrain);
+  world.load(route, route.terrain);
   world.selvesKey = null; world.setSelves(selves.map(({ year: y, color }) => ({ year: y, color })));
   if (route.map) world.setMap(route.map);
 }
@@ -225,14 +233,17 @@ $('connectAll').onclick = () => connect(true);
 $('metric').checked = unit === KM;
 $('metric').onchange = (e) => {
   unit = e.target.checked ? KM : MI; store.set('metric', e.target.checked);
-  showFacts(); showRaces(races);
-  showWorld();
+  showFacts(); showRaces(races); offerResume();
 };
 $('steady').checked = store.get('steady', matchMedia('(prefers-reduced-motion: reduce)').matches);
 $('steady').onchange = (e) => { store.set('steady', e.target.checked); world.motion = !e.target.checked; };
 world.motion = !$('steady').checked;
 $('allPast').checked = store.get('allPast', true);
 $('allPast').onchange = (e) => { store.set('allPast', e.target.checked); setSelves(); $('routeNote').textContent = who(); };
+$('raceday').checked = world.racing = store.get('raceday', true);
+$('raceday').onchange = (e) => { store.set('raceday', e.target.checked); world.racing = e.target.checked; showWorld(); };
+$('sound').checked = store.get('sound', true);
+$('sound').onchange = (e) => { store.set('sound', e.target.checked); };
 $('company').checked = world.company = store.get('company', true);
 $('company').onchange = (e) => { store.set('company', e.target.checked); world.company = e.target.checked; };
 
@@ -310,8 +321,25 @@ function drawPlan() {
 
 /* ---------- the run ---------- */
 
-$('start').onclick = () => {
-  run = new Run(route.length);
+/** A run cut short by a reload or a crash can be picked up again for a few hours. */
+const unfinished = () => { const s = store.get('unfinished', null); return s && s.key === key(route) && Date.now() - s.at < 6 * 36e5 && s.distance > 100 && s.distance < route.length ? s : null; };
+function offerResume() {
+  const s = unfinished(); $('resume').hidden = !s;
+  if (s) $('resume').textContent = `Resume at ${(s.distance / unit.metres).toFixed(2)} ${unit.label}`;
+}
+let savedAt = 0;
+function remember(now) {
+  const t = run.track, last = t[t.length - 1];
+  if (run.time - last[1] >= 5 && run.distance > last[0]) t.push([Math.round(run.distance * 10) / 10, Math.round(run.time * 10) / 10]);
+  if (now - savedAt > 5000 && run.distance > 100) { savedAt = now; store.set('unfinished', { key: key(route), at: Date.now(), distance: run.distance, time: run.time, track: t }); }
+}
+
+$('resume').onclick = () => begin(unfinished());
+$('start').onclick = () => begin(null);
+function begin(from) {
+  run = new Run(route.length); run.track = [[0, 0]];
+  if (from) Object.assign(run, { distance: from.distance, time: from.time, track: from.track });
+  if ($('sound').checked) sound.start();
   run.source = source; run.calibration = store.get('calibration', 1);
   run.manualSpeed = source === 'manual' ? store.get('manualSpeed', fromDisplay(unit === MI ? 6 : 10)) : 0;
   $('credit').hidden = !route.map && !route.terrain;
@@ -321,12 +349,13 @@ $('start').onclick = () => {
   document.body.classList.remove('setup');
   $('pause').textContent = 'Pause';
   syncControls(); layout(); keepAwake();
-};
+}
 
 const nth = (n) => `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 
 function finish() {
-  running = false; wakeLock?.release(); wakeLock = null;
+  running = false; wakeLock?.release(); wakeLock = null; sound.stop(); store.set('unfinished', null); $('resume').hidden = true;
+  $('keep').hidden = !(run.finished && route.ghost); $('keep').disabled = false; $('keep').textContent = 'Save to race against';
   if (document.fullscreenElement) document.exitFullscreen();
   $('doneTitle').textContent = run.finished ? 'Route finished' : 'Run ended';
   $('doneFacts').textContent = `${(run.distance / unit.metres).toFixed(2)} ${unit.label} in ${clock(run.time)}, averaging ${pace(run.time ? run.distance / run.time : 0)} per ${unit === MI ? 'mile' : 'km'}`;
@@ -337,9 +366,16 @@ function finish() {
     const gap = Math.round(route.ghost.total - run.time);
     $('doneFacts').textContent += gap ? `. That is ${clock(Math.abs(gap))} ${gap > 0 ? 'faster' : 'slower'} than your recorded ${clock(route.ghost.total)}.` : '. You matched your recorded time exactly.';
   }
-  $('doneNote').textContent = run.source === 'watch' ? 'Now stop and save the activity on your watch. That is the copy that syncs to Garmin Connect.' : 'This run is not saved here. If your watch is recording, save it there.';
+  $('doneNote').textContent = run.source === 'watch' ? 'Now stop and save the activity on your watch. That is the copy that syncs to Garmin Connect.' : 'If your watch is recording, save it there.';
   $('done').showModal();
 }
+$('keep').onclick = () => {
+  const now = new Date(), name = `mine.${key(route)}`, label = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const mine = { date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`, label, run: [...run.track.filter((p) => p[1] < run.time - 1), [run.length, run.time]] };
+  const ok = store.set(name, [mine, ...store.get(name, [])].slice(0, 3)); $('keep').disabled = true;
+  $('keep').textContent = ok ? 'Saved' : 'This browser would not save it';
+  if (ok) { route.past = [{ date: mine.date, label, pace: pastPace(mine.run, route.length) }, ...(route.past ?? [])]; setSelves(); }
+};
 $('end').onclick = finish;
 $('again').onclick = () => $('done').close();
 $('done').onclose = () => { run = null; document.body.classList.add('setup'); setSource(source); };
@@ -451,7 +487,23 @@ function drawProfile(c, done, others) {
 function layout() { world.resize(innerWidth, innerHeight); }
 addEventListener('resize', layout);
 
-let last = performance.now(), idle = 0;
+// Drag anywhere on the view to look around; it swings back to the road when let go.
+const view = $('view') ?? document.querySelector('canvas'); let finger = null;
+view.addEventListener('pointerdown', (e) => { if (running) { finger = [e.pointerId, e.clientX, e.clientY]; view.setPointerCapture?.(e.pointerId); } });
+view.addEventListener('pointermove', (e) => { if (finger?.[0] === e.pointerId) { world.glance(e.clientX - finger[1], e.clientY - finger[2], true); finger = [e.pointerId, e.clientX, e.clientY]; } });
+for (const kind of ['pointerup', 'pointercancel']) view.addEventListener(kind, () => { finger = null; world.glance(0, 0, false); });
+
+/** Name the places the course goes by. */
+let sightAt = -1e9, lookedAt = 0;
+function showSight(now) {
+  if (now - lookedAt > 700) {
+    lookedAt = now; const s = now - sightAt > 6500 && world.passing(run.distance);
+    if (s) { sightAt = now; $('sight').textContent = s.side === 'ahead' ? `${s.name} ahead` : `${s.name} on your ${s.side}`; }
+  }
+  $('sight').hidden = now - sightAt > 6500;
+}
+
+let last = performance.now(), idle = 0, lastStep = 0;
 function frame(now) {
   // Cap the step so a hidden tab does not leap forward in one frame.
   const dt = Math.min(1, Math.max(0, (now - last) / 1000)); last = now;
@@ -460,7 +512,9 @@ function frame(now) {
     const cad = live.cadence && now - live.cadence.at < 6000 ? live.cadence.v : 0;
     world.placeSelves(selves.map((r) => r.pace.distanceAt(run.time)), run.time);
     world.render(run.distance, run.paused ? 0 : run.speed, cad, dt);
-    updateHud(now);
+    updateHud(now); remember(now); showSight(now);
+    const step = Math.floor(world.stride / Math.PI); if (step !== lastStep && run.speed > 0.4) sound.footstep(step % 2 === 0, run.speed); lastStep = step;
+    sound.update(run.speed, world.company ? world.day?.loud ?? 0 : 0, world.shore ?? 0, world.season === 'spring' || world.season === 'summer');
     if (run.finished) finish();
   } else if (tour) {
     flyTour(dt, now);

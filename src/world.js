@@ -1,8 +1,12 @@
 // First-person 3D world generated around a route.
 import * as THREE from 'three';
-import { LIGHTHOUSES } from './landmarks.js';
-import { footballTexture, makeFondDuLac, makeLighthouse, makePlants, makeRunner, makeSky, makeTag, makeTextures, makeWater, tuftModel } from './look.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { LANDMARKS } from './landmarks.js';
+import { BEACHES, BRIDGES, DOCKS, RIVERS, SIGNS } from './places.js';
+import { footballTexture, makeLighthouse, makePlants, makeSky, makeTag, makeTextures, makeWater, tuftModel } from './look.js';
 import { People } from './people.js';
+import { RaceDay } from './raceday.js';
+import { raceFacts, seasonOf, sunAt } from './races.js';
 import { buildShore } from './shore.js';
 import { inside } from './osm.js';
 import { seatRoute } from './terrain.js';
@@ -12,7 +16,12 @@ const CELL = 10, CHUNK = 16, SIZE = CELL * CHUNK, VIEW = 720; // metres
 const REACH = 250, HASH = 50;
 const HAZE = 0xc3d3de, SUN = new THREE.Vector3(-0.62, 0.6, 0.42).normalize();
 const SAND = new THREE.Color(0.62, 0.54, 0.4);
+const SNOW = new THREE.Color(1.36, 1.24, 1.56), FALLEN = new THREE.Color(0.62, 0.36, 0.13);
 const LOW = new Set(['course', 'park']); // grass that may still carry trees and short blades
+/** The recorded runner: singlet, black shorts, backwards cap, shades, calf sleeves and a phone on the arm. */
+const SELF = { kind: 'run', folk: 'self', age: 'adult', female: false, tall: 1, broad: 1, skin: 0xc08d6c, hair: 0x4a3526, style: 'short', bottom: 0x1d2026, shoes: 0xf3f4f5, sole: 0x7ccb3a, sock: 0x3fa7bd, sockTop: 0.89, hat: 0x1d2026, backwards: true, shades: true, sleeves: 'none', legs: 'shorts', calf: true, phone: true };
+const GROUND = { summer: [0.3, 0.42, 0.17], spring: [0.3, 0.38, 0.17], autumn: [0.36, 0.38, 0.17], bare: [0.36, 0.33, 0.2], snow: [0.36, 0.33, 0.2] };
+const BLADES = { summer: [0.36, 0.44, 0.2], spring: [0.37, 0.44, 0.2], autumn: [0.44, 0.42, 0.2], bare: [0.46, 0.4, 0.25], snow: [0.62, 0.58, 0.46] };
 const NEAR = 60; // metres within which plants are drawn as full models
 
 const hash = (a, b, s = 0) => {
@@ -84,7 +93,7 @@ class Tracks {
 }
 
 /** Ground height everywhere, blended from the route's own elevation profile. */
-class Ground {
+export class Ground {
   constructor(route, terrain) {
     this.cells = new Map(); this.cache = new Map(); this.terrain = terrain;
     const heights = terrain ? seatRoute(route, terrain) : route.y;
@@ -110,7 +119,17 @@ class Ground {
     return Math.sqrt(best);
   }
 
+  /** Metres along and off a bridge's centreline. */
+  static onDeck(b, x, z) { const u = b.x1 - b.x0, v = b.z1 - b.z0, l = Math.hypot(u, v); return [((x - b.x0) * u + (z - b.z0) * v) / l, ((x - b.x0) * v - (z - b.z0) * u) / l, l]; }
+
+  /** The land, kept below any bridge deck. */
   lattice(i, j) {
+    let v = this.land(i, j); const x = i * CELL, z = j * CELL;
+    for (const b of this.bridges ?? []) if (b.y0 !== undefined) { const [s, o, l] = Ground.onDeck(b, x, z), t = (s + b.over) / (l + 2 * b.over); if (t > -0.08 && t < 1.08 && Math.abs(o) < b.half + 6) v = Math.min(v, b.y0 + (b.y1 - b.y0) * t - 0.35); }
+    return v;
+  }
+
+  land(i, j) {
     const key = `${i},${j}`;
     let v = this.cache.get(key);
     if (v !== undefined) return v;
@@ -123,6 +142,8 @@ class Ground {
       const k = (f * f * f) / (d2 + 150);
       sum += y * k; w += k;
     });
+    // Under a bridge the river runs on, however close the course is.
+    for (const b of this.bridges ?? []) { const [s, o, l] = Ground.onDeck(b, x, z); if (s > -14 && s < l + 14 && Math.abs(o) < 24 && b.river.hit(x, z)) { v = b.river.level - 1.6; this.cache.set(key, v); return v; } }
     const real = this.terrain?.at(x, z);
     if (real) { // the road's own height beside the road, easing into the real land
       const t = Math.min(1, Math.max(0, (Math.sqrt(best) - 9) / 26)), k = t * t * (3 - 2 * t);
@@ -147,6 +168,10 @@ class Ground {
 
   // Matches the terrain triangles exactly, so roads never sink into the mesh.
   height(x, z) {
+    for (const b of this.bridges ?? []) if (b.y0 !== undefined) {
+      const [s, o, l] = Ground.onDeck(b, x, z), t = (s + b.over) / (l + 2 * b.over);
+      if (t > 0 && t < 1 && Math.abs(o) < b.half + 1) return b.y0 + (b.y1 - b.y0) * t + 1.1 * Math.sin(Math.PI * t) ** 2;
+    }
     const i = Math.floor(x / CELL), j = Math.floor(z / CELL), u = x / CELL - i, v = z / CELL - j;
     const b = this.lattice(i + 1, j), c = this.lattice(i, j + 1);
     if (u + v <= 1) { const a = this.lattice(i, j); return a + (b - a) * u + (c - a) * v; }
@@ -163,6 +188,17 @@ function untile(material, boost) {
   return material;
 }
 
+/** A sailing yacht and a motor cruiser, bow towards +z, waterline at 0. */
+function boatShapes() {
+  const dye = (g, hex) => { const n = (g = g.index ? g.toNonIndexed() : g).attributes.position.count, c = new THREE.Color(hex); g.deleteAttribute('uv'); g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: n }, () => [c.r, c.g, c.b]).flat(), 3)); return g; };
+  const hull = (L, B, H) => { const s = new THREE.Shape([[-B * 0.42, -L / 2], [B * 0.42, -L / 2], [B / 2, 0], [B * 0.36, L * 0.27], [0, L / 2], [-B * 0.36, L * 0.27], [-B / 2, 0]].map(([x, y]) => new THREE.Vector2(x, -y))); const g = new THREE.ExtrudeGeometry(s, { depth: H + 0.3, bevelEnabled: false }).rotateX(-Math.PI / 2).translate(0, -0.3, 0), p = g.attributes.position; for (let i = 0; i < p.count; i++) if (p.getY(i) < 0) { p.setX(i, p.getX(i) * 0.6); p.setZ(i, p.getZ(i) * 0.88); } g.computeVertexNormals(); return g; };
+  const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z), pole = (r, h, x, y, z) => new THREE.CylinderGeometry(r, r, h, 5).translate(x, y, z);
+  return [
+    mergeGeometries([dye(hull(9.4, 3, 1.1), 0xf3f2ee), dye(box(1.7, 0.5, 3.6, 0, 1.3, 0.4), 0xe4e2da), dye(pole(0.07, 12.4, 0, 7.2, 0.9), 0xd8dadb), dye(new THREE.CylinderGeometry(0.16, 0.16, 3.9, 7).rotateX(Math.PI / 2).translate(0, 2.4, -1.1), 0x2b4f8c), dye(box(1.6, 0.05, 0.05, 0, 9, 0.9), 0xd8dadb), ...[[4.5, 1], [-4.6, 1]].map(([z, y]) => { const a = new THREE.Vector3(0, 13.3, 0.9), b = new THREE.Vector3(0, y, z), d = b.clone().sub(a); return dye(new THREE.CylinderGeometry(0.02, 0.02, d.length(), 3).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize())).translate(...a.add(b).multiplyScalar(0.5)), 0x9a9da0); })]),
+    mergeGeometries([dye(hull(9, 3.2, 1.4), 0xf6f5f1), dye(box(2.5, 0.8, 4.2, 0, 1.75, 0), 0xf1f0ea), dye(box(2.55, 0.35, 3.6, 0, 1.95, 0.1), 0x2a353c), dye(box(2.4, 0.12, 3, 0, 3.3, -0.5), 0x2f5fa0), ...[-1.1, 1.1].flatMap((x) => [-1.8, 0.8].map((z) => dye(pole(0.03, 1.3, x, 2.7, z), 0xc9ccce)))]),
+  ];
+}
+
 export class World {
   constructor(canvas) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -174,9 +210,9 @@ export class World {
     this.sky = makeSky(SUN, HAZE); this.scene.add(this.sky);
     const sun = this.sun = new THREE.DirectionalLight(0xffecd0, 3.6); sun.position.copy(SUN);
     sun.sky = new THREE.HemisphereLight(0xc6dcf5, 0x6b6a4c, 1.7);
-    this.camera = new THREE.PerspectiveCamera(66, 1, 0.3, VIEW + 400);
+    this.camera = new THREE.PerspectiveCamera(66, 1, 0.3, 2200);
     const tex = this.tex = makeTextures();
-    this.plants = makePlants(this.renderer, tex, sun);
+    this.season = 'summer'; this.plants = makePlants(this.renderer, tex, sun);
     this.scene.add(sun, sun.target, sun.sky);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.normalBias = 0.06; sun.shadow.bias = -0.0006;
     Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 1, far: 260 });
@@ -191,14 +227,14 @@ export class World {
     this.matShoulder = lay(0xb5a88f, 1, tex.gravel, 5); this.matRoad = lay(0xc4c3bd, 2, tex.asphalt, 15); this.matPath = lay(0xb4b4b2, 3, tex.asphalt, 15);
     this.matLine = lay(0xe9e6da, 4); this.matYellow = lay(0xd9a935, 4);
     this.matArea = { course: lay(0x8b9a5e, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4),
-      park: lay(0x93a660, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), track: lay(0xb9614a, 2), beach: lay(0xe0d0a6, 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
+      park: lay(0x93a660, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), track: lay(0xb9614a, 2), beach: lay(new THREE.Color(1.6, 1.75, 1.9), 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
     this.matSolid = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true }); this.matWalk = lay(0xb9b4a8, 1);
     const [tuft, tuftMat] = tuftModel(tex);
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
     this.scene.add(this.tufts);
-    this.selves = [];
-    this.people = new People(this.scene); this.company = true;
-    this.stride = 0; this.motion = true;
+    this.selves = []; this.tags = new THREE.Group(); this.scene.add(this.tags);
+    this.people = new People(this.scene); this.company = true; this.racing = true;
+    this.stride = 0; this.motion = true; this.eye = new THREE.Vector3();
     this.fixedQuality = new URLSearchParams(location.search).has('full'); // ?full never lowers the detail
   }
 
@@ -207,14 +243,15 @@ export class World {
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
   }
 
-  load(route, unit, terrain = null) {
+  load(route, terrain = null) {
     this.clear();
-    this.traffic = new Traffic(route.length, Date.now());
+    this.facts = route.date ? raceFacts(route.name) : null; this.dress(route);
     this.route = route; this.ground = new Ground(route, terrain); this.terrain = terrain;
     this.chunks = new Map(); this.look = null; this.tuftAt = null;
     this.group = new THREE.Group(); this.scene.add(this.group);
     const line = Array.from({ length: route.n }, (_, i) => ({ x: route.x[i], z: route.z[i] }));
     this.tracks = new Tracks(); this.tracks.add(line, 3.2);
+    this.addRivers(route);
     // Where the course doubles back, the road is already there.
     const parts = []; let part = [];
     line.forEach((p, i) => {
@@ -227,9 +264,109 @@ export class World {
     this.addRibbon(lines.map((pts) => ({ pts, width: 5.6 })), this.matPath, 0.14);
     this.addRibbon(lines.flatMap((pts) => [-2.6, 2.6].map((shift) => ({ pts, width: 0.1, shift }))), this.matLine, 0.17);
     this.addDashes();
-    this.addMarkers(unit);
-    this.areas = []; this.lighthouses = [];
-    if (route.project) for (const l of LIGHTHOUSES) this.addLighthouse({ ...route.project(l), height: l.height, style: l.style });
+    this.addMarkers();
+    this.areas = []; this.grounds = []; this.lighthouses = []; this.aside = 0; this.tilt = 0;
+    this.sights = route.project ? [...LANDMARKS.map((l) => ({ name: l.name.split(',')[0], within: l.within ?? Math.max(120, l.height * 7), pts: [route.project(l)] })), ...BRIDGES.map((b) => ({ name: b.name.split(',')[0], within: 70, pts: [route.project({ lat: (b.from.lat + b.to.lat) / 2, lon: (b.from.lon + b.to.lon) / 2 })] })), ...BEACHES.map((b) => ({ name: b.name.split(',')[0], within: 110, pts: b.pts.map(route.project) }))] : [];
+    if (route.project) for (const l of LANDMARKS) this.addLighthouse({ ...route.project(l), height: l.height, make: l.make, keepOff: l.keepOff, base: l.base, lots: l.lots, open: l.open });
+    this.addPlaces(route);
+    this.setRaceDay(this.racing);
+  }
+
+  /** Rivers built into the app, dug out before the road is laid, and the bridges over them. */
+  addRivers(route) {
+    this.rivers = []; const g = this.ground; if (!route.project) return;
+    const beside = (pts) => pts.some((p) => g.distanceToRoute(p.x, p.z, 400) < 400);
+    for (const { name, pts } of RIVERS) {
+      const river = bounded({ name, pts: pts.map(route.project), holes: [] }); if (!beside(river.pts)) continue;
+      const mouth = river.pts.map((p) => this.terrain?.at(p.x, p.z)?.shore).filter((v) => v === v && v !== undefined).sort((a, b) => a - b), bank = river.pts.map((p) => g.height(p.x, p.z)).sort((a, b) => a - b);
+      river.level = mouth.length ? mouth[mouth.length >> 1] : bank[Math.floor(bank.length * 0.2)] - 1.4; this.rivers.push(river);
+    }
+    g.water = this.rivers; g.bridges = []; g.cache.clear();
+    for (const b of BRIDGES) {
+      const a = route.project(b.from), c = route.project(b.to), river = this.rivers.find((q) => q.hit((a.x + c.x) / 2, (a.z + c.z) / 2));
+      if (!river || g.distanceToRoute((a.x + c.x) / 2, (a.z + c.z) / 2, 40) > 25) continue;
+      const l = Math.hypot(c.x - a.x, c.z - a.z), over = 14, ux = (c.x - a.x) / l, uz = (c.z - a.z) / l, deck = { x0: a.x, z0: a.z, x1: c.x, z1: c.z, half: b.half, river, over, color: b.color };
+      g.bridges.push(deck); g.cache.clear();
+      const y0 = g.height(a.x - ux * (over + 8), a.z - uz * (over + 8)), y1 = g.height(c.x + ux * (over + 8), c.z + uz * (over + 8)); deck.y0 = y0; deck.y1 = y1;
+      this.tracks.add([{ x: a.x - ux * over, z: a.z - uz * over }, { x: c.x + ux * over, z: c.z + uz * over }], b.half + 1); this.addBridge(deck, l, ux, uz);
+    }
+    for (const q of this.rivers) this.addWater(q);
+  }
+
+  /** `o` runs across the deck: negative on the seaward side of Racine's bridge. */
+  addBridge(b, l, ux, uz) {
+    const g = this.ground, L = (color) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }), paint = L(b.color), shade = L(new THREE.Color(b.color).multiplyScalar(0.72)), stone = L(0xd3cfc4), road = L(0x55575a), walk = L(0xc4c1b8), brown = L(0x4b3a33), slate = L(0x55524f), pane = L(0x38505a), black = L(0x23262a), white = L(0xf1efe6), level = b.river.level;
+    const at = (s, o, y = 0) => { const x = b.x0 + ux * s + uz * o, z = b.z0 + uz * s - ux * o; return [x, g.height(x, z) + y, z]; }, set = new Map(), turn = Math.atan2(ux, uz), H = b.half, wide = H - 2.6;
+    const put = (m, geo) => { if (!set.has(m)) set.set(m, []); geo.deleteAttribute('uv'); set.get(m).push(geo.index ? geo.toNonIndexed() : geo); };
+    const quads = (m, p) => { const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); geo.computeVertexNormals(); put(m, geo); };
+    const A0 = l * 0.27, A1 = l * 0.76, arch = (s) => { const [p, q] = s < A0 ? [-6, A0] : s < A1 ? [A0, A1] : [A1, l + 6]; return -1.3 - 2.5 * (Math.abs((2 * (s - p)) / (q - p) - 1)) ** 2.2; }; // deep over the piers, slim between them
+    const strip = (m, o0, y0, o1, y1) => { const p = [], v = (f, s) => (typeof f === 'function' ? f(s) : f); for (let s = -b.over + 0.2; s < l + b.over - 0.5; s += 3) { const e = Math.min(s + 3, l + b.over - 0.2), A = at(s, o0, v(y0, s)), B = at(s, o1, v(y1, s)), C = at(e, o1, v(y1, e)), D = at(e, o0, v(y0, e)); p.push(...A, ...B, ...C, ...A, ...C, ...D); } quads(m, p); };
+    strip(road, -wide, 0.1, wide, 0.1); strip(shade, -H, -1.3, H, -1.3);
+    for (const k of [-1, 1]) {
+      strip(walk, k * wide, 0.05, k * wide, 0.24); strip(walk, k * wide, 0.24, k * H, 0.24);
+      strip(paint, k * H, 0.28, k * H, arch); strip(shade, k * H * 0.5, -1.2, k * H * 0.5, arch);
+      for (const y of [0.42, 0.62, 0.82]) strip(paint, k * H, y, k * H, y + 0.05); strip(paint, k * H, 1.06, k * H, 1.2); strip(paint, k * (H - 0.12), 1.2, k * (H + 0.06), 1.2);
+    }
+    const bar = (m, s, o, w, h, d, y) => put(m, new THREE.BoxGeometry(w, h, d).rotateY(turn).translate(...at(s, o, y)));
+    for (const k of [-1, 1]) for (let s = -b.over + 1; s < l + b.over - 1; s += 1.9) bar(paint, s, k * H, 0.1, 1.05, 0.1, 0.72);
+    for (const s of [A0, A1]) { const [x, y, z] = at(s, 0); const h = y - 1.3 - level + 3; put(stone, new THREE.BoxGeometry(H * 2 + 1, h, 4.4).rotateY(turn).translate(x, level - 3 + h / 2, z)); }
+    // Round tower beside the south pier, square one beside the north; bastions with curved rails at the other corners.
+    const out = H + 3.1, tower = (s, o, round) => {
+      const [x, y, z] = at(s, Math.sign(o) * (H - 1)), n = round ? 22 : 4, spin = round ? 0 : Math.PI / 4 + turn, [cx, , cz] = at(s, o), k = round ? 1 : 1.3, top = y + 3.1, base = level - 3;
+      const drum = (m, r0, r1, y0, y1) => { const c = new THREE.CylinderGeometry(r1 * k, r0 * k, y1 - y0, n, 1); if (!round) c.rotateY(spin); put(m, c.translate(cx, (y0 + y1) / 2, cz)); };
+      drum(stone, 4.7, 3.55, base, top); drum(stone, 3.9, 3.9, top, top + 0.35); drum(brown, 3.6, 3.7, top + 0.35, top + 2.9); drum(pane, 3.45, 3.45, top + 2.9, top + 4); drum(brown, 4.3, 4.3, top + 4, top + 4.35); drum(slate, 4.25, 0.25, top + 4.35, top + 5.9);
+      for (let i = 0; i < 12; i++) { const a = (i / 12) * 6.283; if (round) put(brown, new THREE.BoxGeometry(0.16, 1.1, 0.16).translate(cx + Math.cos(a) * 3.55, top + 3.45, cz + Math.sin(a) * 3.55)); }
+      put(white, new THREE.CylinderGeometry(0.05, 0.07, 5.4, 6).translate(cx, top + 8.2, cz)); put(L(0xb22234), new THREE.BoxGeometry(1.5, 0.85, 0.02).rotateY(0.6).translate(cx + 0.62, top + 10.3, cz - 0.43)); put(L(0x3c3b6e), new THREE.BoxGeometry(0.6, 0.45, 0.04).rotateY(0.6).translate(cx + 0.27, top + 10.5, cz - 0.19));
+      if (round) for (const a of [turn, turn + Math.PI, turn + Math.PI / 2 * Math.sign(-o), turn - Math.PI / 2 * Math.sign(-o)]) { const X = Math.sin(a), Z = Math.cos(a), face = (m, r, d, h) => put(m, new THREE.CylinderGeometry(r, r, 0.1, 24).rotateX(Math.PI / 2).rotateY(a).translate(cx + X * d, h, cz + Z * d)); face(black, 0.98, 3.66, top + 1.7); face(white, 0.86, 3.72, top + 1.7); for (const [t, q] of [[0.52, 0.5], [2.6, 0.7]]) put(black, new THREE.BoxGeometry(0.08, q, 0.04).translate(0, q / 2, 0).rotateZ(-t).rotateY(a).translate(cx + X * 3.8, top + 1.7, cz + Z * 3.8)); }
+    };
+    tower(A0, -out, true); tower(A1, out, false);
+    for (const [s, k] of [[A0, 1], [A1, -1]]) {
+      const [x, y, z] = at(s, k * (H + 1.6)), h = y + 0.24 - level + 3; put(stone, new THREE.CylinderGeometry(5, 5.4, h, 22).translate(x, level - 3 + h / 2, z));
+      for (const u of [0.45, 0.75, 1.13]) { const ring = new THREE.TorusGeometry(4.9, 0.05, 4, 20, Math.PI).rotateX(Math.PI / 2).rotateY(Math.atan2(k * uz, -k * ux)); put(paint, ring.translate(x, y + u + 0.05, z)); }
+    }
+    for (const k of [-1, 1]) for (const s of [2, l * 0.5, l - 2]) { bar(black, s, k * (H - 0.6), 0.12, 6, 0.12, 3); bar(black, s, k * (H - 0.6), 0.9, 0.08, 0.08, 5.9); for (const q of [-0.4, 0.4]) put(white, new THREE.SphereGeometry(0.17, 8, 6).translate(...at(s + q * 0.02, k * (H - 0.6) + q, 5.7))); }
+    for (const [m, list] of set) { const mesh = new THREE.Mesh(mergeGeometries(list), m); mesh.castShadow = m !== shade; mesh.receiveShadow = true; mesh.userData.own = true; this.group.add(mesh); }
+  }
+
+  /** Docks and moored boats, wherever there really is water under them. */
+  addHarbour(route) {
+    const g = this.ground, docks = DOCKS.map((d) => d.map(route.project)).filter((d) => d.some((p) => g.distanceToRoute(p.x, p.z, 420) < 420)); if (!docks.length) return;
+    const wet = (x, z) => { const t = this.terrain?.at(x, z); if (t && t.shore === t.shore && g.height(x, z) < t.shore - 0.2) return t.shore; const r = this.rivers.find((q) => q.hit(x, z)); return r ? r.level : NaN; };
+    const planks = [], boats = [[], []]; let k = 0;
+    for (const d of docks) for (let i = 1; i < d.length; i++) {
+      const a = d[i - 1], b = d[i], long = Math.hypot(b.x - a.x, b.z - a.z), way = Math.atan2(b.x - a.x, b.z - a.z), ux = Math.sin(way), uz = Math.cos(way), y = wet((a.x + b.x) / 2, (a.z + b.z) / 2); if (y !== y) continue;
+      planks.push(new THREE.BoxGeometry(2, 0.3, long).rotateY(way).translate((a.x + b.x) / 2, y + 0.55, (a.z + b.z) / 2));
+      if (long > 26 && long < 60) for (let s = 3; s < long - 2; s += 5) for (const side of [-1, 1]) {
+        k++; if (hash(k, 3, 7) < 0.22) continue; const x = a.x + ux * s + uz * side * 6.6, z = a.z + uz * s - ux * side * 6.6, h = wet(x, z); if (h !== h || g.distanceToRoute(x, z, 12) < 9) continue;
+        boats[hash(k, 5, 1) < 0.55 ? 0 : 1].push({ x, y: h, z, a: way + (side * Math.PI) / 2, k: 0.85 + hash(k, 9, 2) * 0.35 });
+      }
+    }
+    if (planks.length) { const m = new THREE.Mesh(mergeGeometries(planks), new THREE.MeshLambertMaterial({ color: 0x9c9182 })); m.receiveShadow = m.userData.own = true; this.group.add(m); }
+    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    boatShapes().forEach((geo, i) => { const list = boats[i]; if (!list.length) return; const m = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), list.length); list.forEach((b, j) => m.setMatrixAt(j, M.compose(new THREE.Vector3(b.x, b.y, b.z), q.setFromAxisAngle(up, b.a), new THREE.Vector3(b.k, b.k, b.k)))); m.userData.own = true; m.computeBoundingSphere(); this.group.add(m); });
+  }
+
+  /** Beaches and signs built into the app. */
+  addPlaces(route) {
+    if (!route.project) return; const g = this.ground, r = route;
+    for (const { pts } of BEACHES) { const q = pts.map(route.project); if (!q.some((p) => g.distanceToRoute(p.x, p.z, 400) < 400)) continue; const s = bounded({ kind: 'beach', pts: q, holes: null }); this.grounds.push(s); this.addArea({ ...s, holes: [] }); }
+    this.addHarbour(route); this.areas = [...this.grounds];
+    for (const sign of SIGNS) {
+      const at = route.project(sign); let i = 0; while (i < r.n && Math.hypot(r.x[i] - at.x, r.z[i] - at.z) > sign.within) i++;
+      if (i === r.n) continue;
+      let d = Math.min(r.length - 60, Math.max(75, i * r.step)), side = 0;
+      for (let k = 0; k < 12 && !side; k++, d += 9) { const p = this.spot(d, 0), left = (at.x - p.x) * Math.cos(p.a) - (at.z - p.z) * Math.sin(p.a) > 0 ? 1 : -1; side = [left, -left].find((o) => { const s = this.spot(d, o * 6.4); return g.distanceToRoute(s.x, s.z, 10) > 4.5 && !g.bridges.some((b) => { const [a, o, l] = Ground.onDeck(b, s.x, s.z); return a > -20 && a < l + 20 && Math.abs(o) < 16; }) && !this.rivers.some((q) => q.hit(s.x, s.z)); }) ?? 0; if (side) break; }
+      if (side) this.addSign(this.spot(d, side * 6.4), sign);
+    }
+  }
+
+  addSign(s, { text, color }) {
+    const c = document.createElement('canvas'), W = 3.4, H = 1.05; c.width = 1024; c.height = 316; const q = c.getContext('2d');
+    q.fillStyle = color; q.fillRect(0, 0, 1024, 316); q.strokeStyle = '#f3ead2'; q.lineWidth = 10; q.strokeRect(20, 20, 984, 276); q.fillStyle = '#f8f1de'; q.textAlign = 'center'; q.textBaseline = 'middle'; q.font = '700 170px "Barlow Condensed", sans-serif'; q.fillText(text, 512, 166, 920);
+    const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
+    const g = new THREE.Group(), face = new THREE.Mesh(new THREE.PlaneGeometry(W, H).translate(0, 1.55, 0.07), new THREE.MeshLambertMaterial({ map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.15 })), wood = new THREE.Mesh(mergeGeometries([new THREE.BoxGeometry(W + 0.08, H + 0.08, 0.1).translate(0, 1.55, 0), ...[-1, 1].map((k) => new THREE.BoxGeometry(0.16, 2.9, 0.16).translate(k * (W / 2 + 0.1), 0.85, 0))]), new THREE.MeshLambertMaterial({ color: 0x5b4630 }));
+    for (const m of [face, wood]) { m.userData.own = m.castShadow = true; g.add(m); } g.position.set(s.x, s.y, s.z); g.rotation.y = s.a + Math.PI; this.group.add(g);
+    this.tracks.add([{ x: s.x, z: s.z }, { x: s.x + 0.1, z: s.z }], 5);
   }
 
   clear() {
@@ -237,7 +374,7 @@ export class World {
     for (const g of this.chunks.values()) this.drop(g);
     this.group.traverse((o) => { o.geometry?.dispose(); if (o.userData.own) { o.material.map?.dispose(); o.material.dispose(); } });
     this.scene.remove(this.group);
-    this.group = null; this.map = null; this.tufts.count = 0;
+    this.group = null; this.map = null; this.day = null; this.tufts.count = 0;
   }
 
   drop(chunk) {
@@ -258,13 +395,16 @@ export class World {
     if (this.terrain?.hasWater) this.map.water = this.map.water.filter((w) => Math.max(w.x1 - w.x0, w.z1 - w.z0) < 2500 && w.pts.filter((p) => { const q = this.terrain.at(p.x, p.z); return q && q.shore === q.shore; }).length < w.pts.length / 2);
     // Low on the bank rather than at its very lowest point, which may be the ditch it drains to.
     for (const w of this.map.water) { const h = w.pts.map((p) => this.ground.height(p.x, p.z)).sort((a, b) => a - b); w.level = h[Math.floor(h.length * 0.2)] - 0.25; }
-    this.ground.water = this.map.water; this.ground.cache.clear(); this.tuftAt = null;
+    const known = this.rivers; this.map.water = this.map.water.filter((w) => !known.some((q) => q.pts.filter((p) => w.hit(p.x, p.z)).length > q.pts.length * 0.3));
     for (const w of this.map.water) this.addWater(w);
-    this.areas = map.areas.map((s) => bounded({ ...s, holes: null })); // nothing grows inside a running track either
-    for (const s of map.areas) this.addArea(s);
+    this.map.water.unshift(...known); this.ground.water = this.map.water; this.ground.cache.clear(); this.tuftAt = null;
+    this.areas = map.areas.filter((s) => s.kind !== 'parking' || !this.lighthouses.some((l) => l.lots && Math.hypot(s.pts[0].x - l.x, s.pts[0].z - l.z) < l.open)).map((s) => bounded({ ...s, holes: null })); // nothing grows inside a running track either
+    for (const s of this.areas) this.addArea(map.areas.find((q) => q.pts === s.pts)); this.areas.push(...this.grounds);
     for (const l of map.lighthouses) this.addLighthouse(l);
     // The tower stands in for its own footprint.
-    this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => b.hit(l.x, l.z) && bestBox(b.pts).area < 160));
+    this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => (b.hit(l.x, l.z) && (l.keepOff || bestBox(b.pts).area < 160)) || (l.keepOff && b.pts.every((p) => Math.hypot(p.x - l.x, p.z - l.z) < l.keepOff))));
+    // The bridge's own towers are mapped as buildings too.
+    this.map.buildings = this.map.buildings.filter((b) => !this.ground.bridges?.some((k) => b.pts.some((p) => { const [s, o, l] = Ground.onDeck(k, p.x, p.z); return s > -5 && s < l + 5 && Math.abs(o) < k.half + 9; })));
     for (const r of map.roads) this.tracks.add(r.pts, r.width / 2);
     this.addRibbon(map.roads, this.matRoad, 0.1);
     // A path under the course itself would only flicker through it.
@@ -284,20 +424,25 @@ export class World {
     if (shore) this.group.add(shore);
     for (const g of this.chunks.values()) this.drop(g);
     this.chunks.clear();
+    this.setRaceDay(this.racing); // now that walls and water are known
   }
 
-  addLighthouse({ x, z, height, style }) {
+  addLighthouse({ x, z, height, make, keepOff, base, lots, open }) {
     if (this.ground.distanceToRoute(x, z, 1500) >= 1500) return;
     // Map data gives a more exact spot for one that is already standing.
     let spot = this.lighthouses.find((l) => Math.hypot(l.x - x, l.z - z) < 200);
-    if (!spot) this.lighthouses.push(spot = { tower: style === 'octagon' ? makeFondDuLac() : makeLighthouse(height) });
+    if (!spot) this.lighthouses.push(spot = { tower: make?.() ?? makeLighthouse(height), keepOff, lots, open });
     spot.x = x; spot.z = z;
     spot.tower.position.set(x, this.ground.height(x, z), z); this.group.add(spot.tower);
-    this.tracks.add([{ x, z }, { x: x + 0.1, z }], 7); // keeps plants off its base
+    this.tracks.add([{ x, z }, { x: x + 0.1, z }], Math.min(36, spot.keepOff ?? 7)); // keeps plants off its base
+    if (!base) return; lots ??= [];
+    const lay = (l) => bounded({ kind: 'parking', holes: null, pts: l.map(([a, b]) => ({ x: x + a, z: z + b })) });
+    this.grounds.push(lay(base)); for (const l of lots) { const s = lay(l); if (s.pts.some((p) => this.ground.distanceToRoute(p.x, p.z, 10) < 5)) continue; this.grounds.push(s); this.addArea({ ...s, holes: [] }, true); }
+    this.areas.push(...this.grounds);
   }
 
   /** Mown grass, sand and tarmac, cut to shape and draped over the land. */
-  addArea({ kind, pts, holes = [] }) {
+  addArea({ kind, pts, holes = [] }, whole = false) {
     if (kind === 'football') { this.addFootball(pts); return; }
     const lift = { course: 0.02, fairway: 0.04, tee: 0.06, green: 0.06, bunker: 0.08, park: 0.01, pitch: 0.03, playground: 0.04, track: 0.05, beach: 0.04, parking: 0.05 }[kind], g = this.ground, pos = [], uv = [];
     const drape = (a, b, c, seen = false) => {
@@ -307,7 +452,7 @@ export class World {
       for (const p of (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x) > 0 ? [a, c, b] : [a, b, c]) { pos.push(p.x, g.height(p.x, p.z) + lift, p.z); uv.push(p.x / 2.4, p.z / 2.4); }
     };
     const flat = (l) => l.map((p) => new THREE.Vector2(p.x, p.z)), all = [pts, ...holes].flat();
-    for (const t of THREE.ShapeUtils.triangulateShape(flat(pts), holes.map(flat))) drape(...t.map((i) => all[i]));
+    for (const t of THREE.ShapeUtils.triangulateShape(flat(pts), holes.map(flat))) drape(...t.map((i) => all[i]), whole);
     if (!pos.length) return;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -398,28 +543,39 @@ export class World {
     this.addRibbon(lines, this.matYellow, 0.17);
   }
 
-  addMarkers(unit) {
-    const r = this.route;
-    const sign = (d, text, color) => {
-      const p = r.at(d), q = r.at(d - 3), a = Math.atan2(p.x - q.x, p.z - q.z);
-      const c = document.createElement('canvas'); c.width = 256; c.height = 160;
-      const g = c.getContext('2d');
-      g.fillStyle = color; g.fillRect(0, 0, 256, 160);
-      g.fillStyle = '#fff'; g.font = '700 104px "Barlow Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(text, 128, 86, 236);
-      const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
-      const board = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.06), new THREE.MeshBasicMaterial({ map }));
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.2, 0.1), new THREE.MeshLambertMaterial({ color: 0x4b5052 }));
-      board.userData.own = post.userData.own = true;
-      // Right-hand edge of the path, facing the oncoming runner.
-      const x = p.x - Math.cos(a) * 4.1, z = p.z + Math.sin(a) * 4.1, y = this.ground.height(x, z);
-      board.position.set(x, y + 2.3, z); board.rotation.y = a + Math.PI;
-      post.position.set(x + Math.sin(a) * 0.08, y + 1.1, z + Math.cos(a) * 0.08);
-      post.castShadow = board.castShadow = true;
-      this.group.add(board, post);
+  /** A pair of tall flags at every mile and every kilometre, with the mile number painted on the road. */
+  addMarkers() {
+    const r = this.route, W = 0.92, H = 2.75, name = (r.name ?? '').toUpperCase();
+    const own = (mesh) => { mesh.userData.own = true; this.group.add(mesh); return mesh; };
+    const print = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.textAlign = 'center'; g.textBaseline = 'middle'; draw(g); const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8; return map; };
+    const font = (g, size) => { g.font = `700 ${size}px "Barlow Condensed", sans-serif`; }, poles = [], bags = [];
+    const flags = (d, top, big, color) => {
+      const map = print(192, 576, (g) => {
+        g.fillStyle = color; g.fillRect(0, 0, 192, 576); const shade = g.createLinearGradient(0, 0, 192, 0); [0, 0.14, 0, 0.12, 0].forEach((v, i) => shade.addColorStop(i / 4, `rgb(0 0 0 / ${v})`)); g.fillStyle = shade; g.fillRect(0, 0, 192, 576);
+        g.fillStyle = '#fff'; font(g, 78); g.fillText(top, 96, 76, 168); font(g, 230); g.fillText(big, 96, 248, 172);
+        font(g, 34); const lines = ['']; for (const w of name.split(' ')) { const t = `${lines[lines.length - 1]} ${w}`.trim(); if (g.measureText(t).width > 164 && lines[lines.length - 1]) lines.push(w); else lines[lines.length - 1] = t; }
+        lines.slice(0, 4).forEach((t, i) => g.fillText(t, 96, 512 + (i - (Math.min(4, lines.length) - 1)) * 36, 172));
+      });
+      const cloth = new THREE.PlaneGeometry(W, H, 6, 1), p = cloth.attributes.position; for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getX(i) / W + 0.5) * 5) * 0.05); cloth.computeVertexNormals();
+      const mat = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.12 });
+      for (const side of [-1, 1]) {
+        const s = this.spot(d, side * 3.95); if (this.ground.distanceToRoute(s.x, s.z, 8) < 3) continue; // another stretch of the course runs there
+        const ux = Math.cos(s.a), uz = -Math.sin(s.a), flag = own(new THREE.Mesh(cloth, mat)); flag.castShadow = true;
+        flag.position.set(s.x + ux * (W / 2) * side, s.y + 0.62 + H / 2, s.z + uz * (W / 2) * side); flag.rotation.y = s.a + Math.PI;
+        poles.push(new THREE.CylinderGeometry(0.018, 0.026, H + 0.72, 6).translate(s.x, s.y + (H + 0.72) / 2, s.z), new THREE.CylinderGeometry(0.012, 0.012, W, 5).rotateZ(Math.PI / 2).rotateY(s.a).translate(s.x + ux * (W / 2) * side, s.y + 0.62 + H, s.z + uz * (W / 2) * side));
+        bags.push(new THREE.SphereGeometry(0.2, 9, 6).scale(1.25, 0.5, 0.9).translate(s.x, s.y + 0.07, s.z));
+      }
     };
-    for (let i = 1; i * unit.metres < r.length - 60; i++) sign(i * unit.metres, `${unit.label.toUpperCase()} ${i}`, '#24566b');
-    sign(r.length - 0.5, 'FINISH', '#b8452a');
+    const paint = (d, text) => {
+      const map = print(192, 384, (g) => { g.lineJoin = 'round'; font(g, 380); g.strokeStyle = '#f4f4ee'; g.lineWidth = 26; g.fillStyle = '#1d3f7c'; g.strokeText(text, 96, 206, 150); g.fillText(text, 96, 206, 150); });
+      const s = this.spot(d, -1.35), t = this.spot(d + 1.5, -1.35), u = this.spot(d - 1.5, -1.35), m = own(new THREE.Mesh(new THREE.PlaneGeometry(1.35, 3).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -9, polygonOffsetUnits: -18 })));
+      m.receiveShadow = true; m.position.set(s.x, (t.y + u.y) / 2 + 0.045, s.z); m.rotation.order = 'YXZ'; m.rotation.set(Math.atan2(t.y - u.y, 3), s.a + Math.PI, 0);
+    };
+    for (let i = 1; i * 1609.344 < r.length - 15; i++) { flags(i * 1609.344, 'MILE', String(i), '#1b2350'); paint(i * 1609.344 - 4, String(i)); }
+    for (let i = 1; i * 1000 < r.length - 15; i++) flags(i * 1000, 'KM', String(i), '#a3222c');
+    if (!this.facts || !this.racing) flags(r.length - 0.5, 'FINISH', '★', '#1f6b45');
+    if (poles.length) own(new THREE.Mesh(mergeGeometries(poles), new THREE.MeshLambertMaterial({ color: 0x15171a }))).castShadow = true;
+    if (bags.length) own(new THREE.Mesh(mergeGeometries(bags), new THREE.MeshLambertMaterial({ color: 0x1b1c20 })));
   }
 
   buildChunk(ci, cj) {
@@ -430,14 +586,15 @@ export class World {
     let lake = NaN;
     if (this.terrain?.hasWater) for (let j = 0; j < n; j += 1) for (let i = 0; i < n; i += 1) { const q = this.terrain.at(x0 + i * CELL, z0 + j * CELL); if (q && q.shore === q.shore) levels.push(q.shore); }
     if (levels.length) { levels.sort((a, b) => a - b); lake = levels[levels.length >> 1]; }
-    const water = this.map?.water.filter(overlaps) ?? [], woods = this.map?.woods.filter(overlaps) ?? [];
+    const water = (this.map?.water ?? this.rivers).filter(overlaps), woods = this.map?.woods.filter(overlaps) ?? [];
     const buildings = this.map?.buildings.filter(overlaps) ?? [], areas = this.areas.filter(overlaps);
     const pos = [], nor = [], uv = [], col = [], idx = [], c = new THREE.Color();
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const x = x0 + i * CELL, z = z0 + j * CELL, wi = ci * CHUNK + i, wj = cj * CHUNK + j;
       const patch = Math.sin(x / 61 + 1) * Math.sin(z / 83) + Math.sin(x / 23 + z / 31) * 0.5, dry = 0.5 + patch * 0.28 + hash(wi, wj) * 0.2;
-      c.setRGB(0.3 + dry * 0.2, 0.42 + dry * 0.1, 0.17 + dry * 0.07);
-      if (woods.some((w) => w.hit(x, z))) c.multiplyScalar(0.6);
+      const [gr, gg, gb] = GROUND[this.season]; c.setRGB(gr + dry * 0.2, gg + dry * 0.1, gb + dry * 0.07);
+      const wood = woods.some((w) => w.hit(x, z)); if (wood) { if (this.season === 'autumn') c.lerp(FALLEN, 0.7); c.multiplyScalar(0.6); }
+      if (this.season === 'snow') c.lerp(SNOW, Math.min(1, Math.max(0.3, 0.97 + patch * 0.14 - (wood ? 0.12 : 0))));
       const m = g.slope(wi, wj), above = g.lattice(wi, wj) - lake;
       if (above < 0.7) c.lerp(SAND, Math.min(1, (0.7 - above) / 0.5));
       pos.push(x, g.lattice(wi, wj), z); nor.push(m.x, m.y, m.z); uv.push(x / 3.2, z / 3.2); col.push(c.r, c.g, c.b);
@@ -467,8 +624,8 @@ export class World {
     for (let k = 0; k < 260; k++) {
       const x = x0 + hash(ci, cj, k * 3 + 1) * SIZE, z = z0 + hash(ci, cj, k * 3 + 2) * SIZE, roll = hash(ci, cj, k * 3 + 3);
       const grove = Math.sin(x / 70 + 2) + Math.sin(z / 55) + Math.sin((x + z) / 120);
-      const wooded = this.map ? woods.some((w) => w.hit(x, z)) : grove > 0.7;
-      if (roll > (wooded ? 0.8 : this.map ? 0.1 : 0.15)) continue;
+      const open = this.lighthouses.some((l) => l.open && Math.hypot(l.x - x, l.z - z) < l.open) || !this.map && this.sights.some((s) => s.pts.some((q) => Math.hypot(q.x - x, q.z - z) < Math.min(260, s.within))), wooded = this.map ? woods.some((w) => w.hit(x, z)) : !open && grove > 0.7;
+      if (roll > (wooded ? 0.8 : open ? 0.025 : this.map ? 0.1 : 0.15)) continue;
       if (this.tracks.blocked(x, z, 3.4) || (lake === lake && (wetAt(x, z) || g.height(x, z) < lake + 0.7 && g.height(x, z) > lake - 3))) continue;
       if (areas.some((s) => !LOW.has(s.kind) && s.hit(x, z))) continue;
       if (water.some((w) => w.hit(x, z)) || buildings.some((b) => b.hit(x, z))) continue;
@@ -554,19 +711,40 @@ export class World {
     if (this.tuftAt && Math.hypot(x - this.tuftAt[0], z - this.tuftAt[1]) < 4) return;
     this.tuftAt = [x, z];
     const S = 0.75, R = 27, m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
-    const water = this.map?.water ?? [], buildings = this.map?.buildings ?? [], close = (s) => s.x1 > x - R && s.x0 < x + R && s.z1 > z - R && s.z0 < z + R;
+    const water = this.map?.water ?? this.rivers, buildings = this.map?.buildings ?? [], close = (s) => s.x1 > x - R && s.x0 < x + R && s.z1 > z - R && s.z0 < z + R;
     const mown = this.areas.filter(close), solid = [...water, ...buildings, ...mown.filter((s) => !LOW.has(s.kind))].filter(close), P = new THREE.Vector3(), size = new THREE.Vector3();
     let n = 0;
     for (let i = Math.floor((x - R) / S); i <= (x + R) / S; i++) for (let j = Math.floor((z - R) / S); j <= (z + R) / S; j++) {
       const px = (i + hash(i, j, 21)) * S, pz = (j + hash(i, j, 22)) * S, d = Math.hypot(px - x, pz - z), roll = hash(i, j, 23);
-      if (n >= 5200 || d > R || roll < d / R - 0.25 || this.tracks.blocked(px, pz, 0.35) || solid.some((s) => s.hit(px, pz))) continue;
+      if (n >= 5200 || d > R || (this.season === 'snow' && hash(i, j, 26) > 0.22) || roll < d / R - 0.25 || this.tracks.blocked(px, pz, 0.35) || solid.some((s) => s.hit(px, pz))) continue;
       if (this.terrain?.hasWater) { const w = this.terrain.at(px, pz); if (w && w.shore === w.shore && this.ground.height(px, pz) < w.shore + 0.7) continue; }
       q.setFromAxisAngle(up, roll * 40);
       const k = (0.4 + hash(i, j, 24) * 0.6) * Math.min(1, (R - d) / 6) * (mown.some((s) => s.hit(px, pz)) ? 0.45 : 1);
       this.tufts.setMatrixAt(n, m.compose(P.set(px, this.ground.height(px, pz), pz), q, size.setScalar(k)));
-      const v = 0.8 + hash(i, j, 25) * 0.35; this.tufts.setColorAt(n++, c.setRGB(0.36 * v, 0.44 * v, 0.2 * v));
+      const v = 0.8 + hash(i, j, 25) * 0.35; this.tufts.setColorAt(n++, c.setRGB(...BLADES[this.season].map((q) => q * v)));
     }
     this.tufts.count = n; this.tufts.instanceMatrix.needsUpdate = true; if (this.tufts.instanceColor) this.tufts.instanceColor.needsUpdate = true;
+  }
+
+  /** Look to the side by dragging; `held` while the finger is down. */
+  glance(dx, dy, held) { this.held = held; this.aside = Math.max(-2.6, Math.min(2.6, this.aside + dx * 0.0045)); this.tilt = Math.max(-0.5, Math.min(0.7, this.tilt + dy * 0.003)); }
+
+  /** A named place the runner has just come up to, once each time: { name, side }. */
+  passing(d) {
+    const p = this.spot(d, 0); let found = null;
+    for (const s of this.sights) {
+      let best = Infinity, at = null; for (const q of s.pts) { const g = Math.hypot(q.x - p.x, q.z - p.z); if (g < best) { best = g; at = q; } }
+      const dx = at.x - p.x, dz = at.z - p.z, ahead = dx * Math.sin(p.a) + dz * Math.cos(p.a), left = dx * Math.cos(p.a) - dz * Math.sin(p.a);
+      if (best > s.within * 1.25) s.told = false; else if (!s.told && best < s.within && ahead > -best * 0.3 && !found) { s.told = true; found = { name: s.name, side: Math.abs(left) < best * 0.42 ? 'ahead' : left > 0 ? 'left' : 'right' }; }
+    }
+    return found;
+  }
+
+  /** 1 beside open water, falling to 0 about 120 m away. */
+  nearWater(x, z) {
+    if (!this.terrain?.hasWater) return 0;
+    for (const d of [15, 35, 60, 90, 120]) for (let i = 0; i < 10; i++) { const X = x + Math.cos(i * 0.628) * d, Z = z + Math.sin(i * 0.628) * d, q = this.terrain.at(X, Z); if (q && q.shore === q.shore && this.ground.height(X, Z) < q.shore) return 1 - d / 135; }
+    return 0;
   }
 
   /** Give up sharpness, then shadows, if this device cannot keep up. */
@@ -599,35 +777,59 @@ export class World {
     }
   }
 
+  /** Trees, ground and sunlight for the day this race was run. */
+  dress(route) {
+    const season = this.facts ? seasonOf(route.date) : 'summer', first = route.geo?.[0];
+    const sun = this.facts && first ? sunAt(route.date, this.facts.hour, first.lat, first.lon) : { x: -0.62, y: 0.6, z: 0.42 }, flat = Math.hypot(sun.x, sun.z) || 1, high = Math.max(0.24, Math.asin(Math.min(1, sun.y / Math.hypot(sun.x, sun.y, sun.z)))); // never quite so low that everything is in shade
+    SUN.set((sun.x / flat) * Math.cos(high), Math.sin(high), (sun.z / flat) * Math.cos(high));
+    const warm = Math.min(1, Math.max(0, (high - 0.2) / 0.5)); this.sun.color.setRGB(1, 0.72 + warm * 0.12, 0.45 + warm * 0.19); this.sun.intensity = 3.1 + warm * 0.5; this.sun.sky.intensity = 1.95 - warm * 0.25;
+    if (season === this.season) return;
+    this.season = season; const snow = season === 'snow';
+    for (const p of this.plants) { p.far[0][1].map.dispose(); for (const [geo, m] of [...p.near, ...p.far]) { geo.dispose(); m.dispose(); } }
+    this.sun.position.set(-0.62, 0.6, 0.42); this.plants = makePlants(this.renderer, this.tex, this.sun, season);
+    for (const k of ['course', 'fairway', 'tee', 'green', 'park', 'pitch', 'playground']) { const m = this.matArea[k]; m.userData.own ??= m.color.clone(); m.color.copy(m.userData.own); if (snow) m.color.lerp(SNOW, 0.9); else if (season === 'bare') m.color.lerp(new THREE.Color(0.42, 0.37, 0.22), 0.5); }
+    this.matRoof.color.setScalar(snow ? 2.1 : 1);
+  }
+
+  /** Arches, aid stations, cheering and a field of runners, or an ordinary day. */
+  setRaceDay(on) {
+    this.racing = on; const r = this.route; if (!r) return;
+    if (this.day) { this.day.group.traverse((o) => { o.geometry?.dispose(); if (o.userData.own) { o.material.map?.dispose(); o.material.dispose(); } }); this.group.remove(this.day.group); this.day = null; }
+    const cold = this.season === 'snow' || this.season === 'bare';
+    if (on && this.facts) this.day = new RaceDay(this, this.facts, { cold, name: r.name });
+    this.setTraffic();
+  }
+
+  setTraffic() {
+    const r = this.route, cold = this.season === 'snow' || this.season === 'bare'; let back = 0; for (const q of r.repeat) back += q ? 1 : 0;
+    this.traffic = new Traffic(r.length, Date.now(), this.selves.length > 1 ? 1 : 0, { cold, ...(this.day ? { festive: this.facts.festive, patriot: this.facts.flags, field: this.facts.field, both: back > r.n * 0.2 } : {}) });
+  }
+
   /** One figure per recorded run: [{ year, color }]. The first is the run this course came from. */
   setSelves(list) {
     const key = JSON.stringify(list);
     if (key === this.selvesKey) return;
     this.selvesKey = key;
-    for (const g of this.selves) { this.scene.remove(g); g.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); }
+    for (const { tag } of this.selves) if (tag) { this.tags.remove(tag); tag.material.map.dispose(); tag.material.dispose(); }
     this.selves = list.map(({ year, color }) => {
-      const g = makeRunner(color);
-      if (list.length > 1) { g.userData.tag = makeTag(year, color); g.add(g.userData.tag); }
-      this.scene.add(g); return g;
+      const tag = list.length > 1 ? makeTag(year, color) : null; if (tag) this.tags.add(tag);
+      return { p: { ...SELF, top: new THREE.Color(color).getHex(), phase: 0 }, tag, at: null, speed: 3.2 };
     });
-    this.traffic = new Traffic(this.route.length, Date.now(), list.length > 1 ? 1 : 0);
+    this.setTraffic();
   }
 
   /** Put the recorded runners at these distances, spread over the left of the road; null hides them. */
   placeSelves(at, time) {
-    this.selves.forEach((g, i) => { g.userData.row = i; g.visible = at !== null; if (at) this.placeSelf(g, at[i], time, this.selves.length > 1 ? 0.9 + (i % 3) * 0.55 : 1.1, Math.floor(i / 3) * 1.4); });
+    this.selves.forEach((s, i) => { s.at = null; if (s.tag) s.tag.visible = false; if (at) this.placeSelf(s, i, at[i], time, this.selves.length > 1 ? 0.9 + (i % 3) * 0.55 : 1.1, Math.floor(i / 3) * 1.4); });
   }
 
-  placeSelf(g, d, time, lane, ahead) {
-    const done = d >= this.route.length; d += ahead;
-    const r = this.route, k = Math.min(d, r.length - 1), p = r.at(k), q = r.at(k + 1), a = Math.atan2(q.x - p.x, q.z - p.z);
-    const x = p.x + Math.cos(a) * lane, z = p.z - Math.sin(a) * lane, s = done ? 0 : time * 8.6 + lane * 4;
-    g.position.set(x, this.ground.height(x, z) + 0.17 + Math.abs(Math.sin(s)) * 0.06, z);
-    g.rotation.y = a;
-    g.userData.pose(s);
+  placeSelf(self, row, d, time, lane, ahead) {
+    const done = d >= this.route.length, at = this.spot(Math.min(this.route.length, d + ahead), lane);
+    self.at = at; self.p.kind = done ? 'cheer' : 'run'; self.p.phase = done ? time * 5 : time * 8.6 + lane * 4;
+    if (!self.tag) return;
     // Tags keep a readable size far off, and get out of the way close up.
-    const { tag } = g.userData;
-    if (tag) { const far = this.camera.position.distanceTo(g.position), k = Math.max(1, far / 11); tag.visible = far > 2.5; tag.scale.set(0.62 * k, 0.25 * k, 1); tag.position.y = 2 + (0.13 + (g.userData.row % 3) * 0.24) * k; }
+    const far = this.camera.position.distanceTo(this.eye.set(at.x, at.y, at.z)), k = Math.max(1, far / 11); self.tag.visible = far > 2.5;
+    self.tag.scale.set(0.62 * k, 0.25 * k, 1); self.tag.position.set(at.x, at.y + 1.95 + (0.13 + (row % 3) * 0.24) * k, at.z);
   }
 
   /** Bird's-eye view of the course at distance d. A jump turns the camera at once. */
@@ -676,9 +878,12 @@ export class World {
 
   render(d, speed, cadence, dt, budgetMs = 6) {
     if (!this.route) return;
-    this.people.all.visible = this.company;
-    if (this.company) { this.traffic.step(Math.min(dt, 0.25), d, speed); this.people.draw(this.traffic.groups, (a, b) => this.spot(a, b), this.fewer); }
-    const r = this.route, p = r.at(d);
+    const r = this.route, p = r.at(d), cx = Math.sin((this.look ?? 0) + this.aside), cz = Math.cos((this.look ?? 0) + this.aside), extras = this.selves.filter((s) => s.at);
+    this.people.all.visible = true;
+    if (this.company) { this.traffic.step(Math.min(dt, 0.25), d, speed); if (this.day) extras.push(...this.day.near(d, Math.min(dt, 0.25), this.fewer ? 16 : 44)); }
+    this.people.eye = p;
+    // Nobody well behind the camera, or too small to make out, is worth drawing.
+    this.people.draw(this.company ? this.traffic.groups : [], (a, b) => this.spot(a, b), this.fewer, extras, (q) => { const x = q.x - p.x, z = q.z - p.z, f = x * cx + z * cz; return this.look == null || (f > -7 && x * x + z * z < 48400); });
     this.stream(p.x, p.z, budgetMs);
     // Look down the path, turning gradually so bends feel like bends and not snaps.
     const end = !r.closed && d + 16 > r.length;
@@ -691,13 +896,15 @@ export class World {
     this.stride += (spm / 60) * dt * Math.PI;
     const bob = this.motion ? Math.min(1, speed / 3) * 0.035 : 0, sway = Math.sin(this.stride) * bob * 0.7;
     const y = this.ground.height(p.x, p.z);
-    const fx = Math.sin(this.look), fz = Math.cos(this.look);
+    if (!this.held) this.aside *= Math.exp(-dt * 1.6), this.tilt *= Math.exp(-dt * 1.6); // eyes drift back to the road after a look around
+    const fx = Math.sin(this.look + this.aside), fz = Math.cos(this.look + this.aside);
     this.camera.position.set(p.x - fz * sway, y + 1.8 + Math.abs(Math.sin(this.stride)) * bob, p.z + fx * sway);
     const ty = this.ground.height(p.x + fx * 30, p.z + fz * 30);
     const pitch = (ty - y) * 0.7;
     this.pitch = (this.pitch ?? pitch) + (pitch - (this.pitch ?? pitch)) * ease;
-    this.camera.lookAt(p.x + fx * 30, y + 1.6 + this.pitch, p.z + fz * 30);
+    this.camera.lookAt(p.x + fx * 30, y + 1.6 + this.pitch * Math.cos(this.aside) + Math.tan(this.tilt) * 30, p.z + fz * 30);
     this.growTufts(p.x, p.z); this.pace(dt);
+    if ((this.listen = (this.listen ?? 0) - dt) < 0) { this.listen = 1.5; this.shore = this.nearWater(p.x, p.z); }
     // The shadow area travels with the runner, in whole steps so edges do not shimmer.
     const sx = Math.round((p.x + fx * 32) / 4) * 4, sz = Math.round((p.z + fz * 32) / 4) * 4, sy = Math.round(y / 4) * 4;
     this.sun.target.position.set(sx, sy, sz); this.sun.position.set(sx, sy, sz).addScaledVector(SUN, 120);

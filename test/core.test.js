@@ -1,6 +1,10 @@
 import { findWater, seatRoute } from '../src/terrain.js';
+import { raceFacts, seasonOf, sunAt } from '../src/races.js';
 import { Traffic } from '../src/traffic.js';
 import { describe, expect, it } from 'vitest';
+import { BEACHES, BRIDGES, DOCKS, RIVERS, SIGNS } from '../src/places.js';
+import { LANDMARKS } from '../src/landmarks.js';
+import { Ground } from '../src/world.js';
 import { parseHR, parseRSC, parseTreadmill, reasonOf } from '../src/sensors.js';
 import { nearRoute, readDirectory, readTile, tileId } from '../src/footprints.js';
 import { pastPace, buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
@@ -229,5 +233,44 @@ describe('building outlines', () => {
   it('keeps what is near the course, closest first', () => {
     const at = (x) => [{ x, z: 0 }, { x: x + 5, z: 0 }, { x, z: 5 }], route = { n: 3, x: [0, 0, 0], z: [0, 5, 10] };
     expect(nearRoute([{ pts: at(100), tags: {} }, { pts: at(20), tags: { height: 9 } }, { pts: at(900), tags: {} }, { pts: at(30), tags: { is_underground: true } }], route).map((b) => b.height)).toEqual([9, 6.5]);
+  });
+});
+
+describe('race day', () => {
+  it('knows the races by name and keeps the two lighthouse runs apart', () => {
+    expect(raceFacts('Strider Half Marathon').water).toEqual([1.8, 4.5, 6.2, 8.5, 10.7, 12.6]);
+    expect(raceFacts('Racine Lighthouse Run 4 Mile').hour).toBe(8.25); expect(raceFacts('Racine Lighthouse Run 10 Mile').hour).toBe(8);
+    expect(raceFacts('Morning Run')).toBe(null);
+  });
+
+  it('picks the season from the date', () => {
+    expect(['2020-12-12', '2020-02-15', '2020-05-09', '2020-07-04', '2017-10-22', '2020-11-26', ''].map(seasonOf)).toEqual(['snow', 'snow', 'spring', 'summer', 'autumn', 'bare', 'summer']);
+  });
+
+  it('puts the sun where it should be', () => {
+    const high = (v) => (Math.asin(v.y) * 180) / Math.PI, noon = sunAt('2026-06-21', 12.87, 43, -88); // solar noon under daylight time
+    expect(high(noon)).toBeCloseTo(70.4, 0); expect(noon.z).toBeGreaterThan(0); expect(Math.abs(noon.x)).toBeLessThan(0.05);
+    const winter = sunAt('2020-12-12', 9, 43, -88); expect(high(winter)).toBeGreaterThan(8); expect(high(winter)).toBeLessThan(20); expect(winter.x).toBeGreaterThan(0.5);
+  });
+
+  it('fills the road with numbered runners only', () => {
+    const t = new Traffic(9000, 4, 0, { field: 3, cold: true });
+    for (let i = 0, d = 100; i < 3000; i++, d += 0.3) { t.step(0.1, d, 3); for (const g of t.groups) if (!g.off) { expect(g.dir).toBe(1); expect(g.dogs.length).toBe(0); expect(g.people.every((p) => p.kind === 'run' && p.bib > 0)).toBe(true); } }
+    expect(t.groups.filter((g) => !g.off).length).toBeGreaterThan(8);
+  });
+
+  it('keeps the age it was given, and picks one when given none', () => {
+    const t = new Traffic(9000, 4); for (let i = 0; i < 20; i++) expect(t.person('walk', { age: undefined }).age).toMatch(/adult|older/);
+  });
+});
+
+describe('built-in places', () => {
+  it('has sound coordinates for all of them', () => {
+    const all = [...RIVERS, ...BEACHES].flatMap((p) => p.pts).concat(DOCKS.flat(), SIGNS, LANDMARKS, BRIDGES.flatMap((b) => [b.from, b.to]));
+    for (const p of all) { expect(p.lat).toBeGreaterThan(41); expect(p.lat).toBeLessThan(46); expect(p.lon).toBeGreaterThan(-91); expect(p.lon).toBeLessThan(-86); }
+  });
+  it('measures along and off a bridge', () => {
+    const b = { x0: 0, z0: 0, x1: 0, z1: 80 }, [s, o, l] = Ground.onDeck(b, 5, 20);
+    expect([s, Math.abs(o), l]).toEqual([20, 5, 80]);
   });
 });

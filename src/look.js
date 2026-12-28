@@ -92,6 +92,15 @@ export function makeTextures() {
       twig(s / 2, 4, Math.PI / 2, s - 26);
       for (let k = 0; k < 11; k++) for (const side of [-1, 1]) twig(s / 2, 10 + k * 19, Math.PI / 2 - side * 0.85, Math.min(s * 0.42, 34 + k * 8));
     }, { repeat: false }),
+    twigs: canvas(256, (g, s) => {
+      g.lineCap = 'round';
+      const grow = (x, y, a, l, w) => {
+        if (l < 9) return; const X = x + Math.cos(a) * l, Y = y + Math.sin(a) * l, v = 150 + r() * 80;
+        g.strokeStyle = `rgb(${v} ${v * 0.95} ${v * 0.9})`; g.lineWidth = w; g.beginPath(); g.moveTo(x, y); g.lineTo(X, Y); g.stroke();
+        for (let i = 0; i < 2; i++) grow(x + (X - x) * (0.5 + i * 0.5), y + (Y - y) * (0.5 + i * 0.5), a + (r() - 0.5) * 1.7, l * (0.52 + r() * 0.24), Math.max(1.1, w * 0.62));
+      };
+      for (let k = 0; k < 5; k++) grow(s / 2, s / 2, k * 1.257 + r(), s * 0.21, 3.4);
+    }, { repeat: false }),
     tuft: canvas(128, (g, s) => {
       for (let i = 0; i < 46; i++) {
         const x = s * (0.12 + r() * 0.76), h = s * (0.35 + r() * 0.6), bend = (r() - 0.5) * 34, v = 0.6 + r() * 0.4;
@@ -152,7 +161,7 @@ function limb(from, to, r0, r1) {
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
-function broadleaf(seed, height, spread, tone) {
+function broadleaf(seed, height, spread, tone, cardCount = 100) {
   const r = rng(seed), wood = [], cards = [], cy = height * 0.63, ry = height * 0.37;
   wood.push(limb(V(0, -0.3, 0), V(0.1, height * 0.62, 0.05), height * 0.034, height * 0.014));
   for (let i = 0; i < 7; i++) {
@@ -162,7 +171,7 @@ function broadleaf(seed, height, spread, tone) {
   // Leaf clusters sit in a few overlapping crowns, so the outline is lumpy like a real tree.
   const crowns = Array.from({ length: 6 }, (_, i) => { const a = i * 1.05 * 2 + r(); return V(Math.cos(a) * spread * 0.45, cy + (r() - 0.42) * ry * 1.05, Math.sin(a) * spread * 0.45); });
   crowns.push(V(0, cy + ry * 0.45, 0));
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < cardCount; i++) {
     const n = V(r() - 0.5, r() - 0.42, r() - 0.5).normalize(), c = crowns[i % crowns.length], q = spread * 0.52 * (0.55 + r() * 0.45);
     const p = c.clone().addScaledVector(n, q), size = spread * (0.42 + r() * 0.2);
     const g = new THREE.PlaneGeometry(size, size);
@@ -215,13 +224,18 @@ export function leafMaterial(map, extra = {}) {
   return m;
 }
 
-export function makePlants(renderer, tex, light) {
-  const barkMat = new THREE.MeshLambertMaterial({ map: tex.bark, vertexColors: true });
-  const leaf = { leaves: leafMaterial(tex.leaves), needles: leafMaterial(tex.needles) };
-  const models = [
-    broadleaf(11, 9.5, 3.6, [0.42, 0.52, 0.26]), broadleaf(23, 12.5, 4.2, [0.36, 0.48, 0.24]), broadleaf(37, 7.2, 2.7, [0.52, 0.56, 0.27]),
-    conifer(5, 11.5, 2.6, [0.27, 0.4, 0.3]), bush(9, [0.44, 0.52, 0.28]),
-  ];
+const TONES = {
+  summer: [[0.42, 0.52, 0.26], [0.36, 0.48, 0.24], [0.52, 0.56, 0.27], [0.27, 0.4, 0.3], [0.44, 0.52, 0.28]],
+  spring: [[0.62, 0.68, 0.3], [0.52, 0.62, 0.28], [0.7, 0.62, 0.42], [0.29, 0.42, 0.29], [0.56, 0.62, 0.3]],
+  autumn: [[0.86, 0.56, 0.14], [0.72, 0.3, 0.1], [0.84, 0.68, 0.2], [0.27, 0.38, 0.27], [0.6, 0.38, 0.18]],
+  bare: [[0.5, 0.45, 0.4], [0.44, 0.4, 0.36], [0.54, 0.48, 0.42], [0.25, 0.36, 0.27], [0.5, 0.42, 0.35]],
+  snow: [[0.62, 0.59, 0.57], [0.56, 0.53, 0.52], [0.66, 0.62, 0.6], [0.5, 0.6, 0.56], [0.64, 0.6, 0.58]],
+};
+
+export function makePlants(renderer, tex, light, season = 'summer') {
+  const barkMat = new THREE.MeshLambertMaterial({ map: tex.bark, vertexColors: true }), bare = season === 'bare' || season === 'snow', t = TONES[season];
+  const leaf = { leaves: leafMaterial(bare ? tex.twigs : tex.leaves, bare ? { alphaTest: 0.22 } : {}), needles: leafMaterial(tex.needles) };
+  const models = [broadleaf(11, 9.5, 3.6, t[0], bare ? 34 : 100), broadleaf(23, 12.5, 4.2, t[1], bare ? 38 : 100), broadleaf(37, 7.2, 2.7, t[2], bare ? 30 : 100), conifer(5, 11.5, 2.6, t[3]), bush(9, t[4])];
   return models.map((m) => {
     const mats = [[m.wood, barkMat], [m.leaf, leaf[m.tex]]];
     return { near: mats, far: impostor(renderer, m, mats, light), height: m.height };
@@ -390,102 +404,8 @@ export function makeWater(sun, haze) {
 
 // Kit: backwards black cap, white singlet, black shorts and calf sleeves, blue socks,
 // white shoes with green soles, phone on the right arm, watch on the left.
-export function makeRunner(shirt = '#f4f5f6') {
-  const M = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o }), SKIN = '#c08d6c';
-  const skin = M(SKIN), black = M(0x1d2026), white = M(0xf3f4f5), hair = M(0x4a3526), sock = M(0x3fa7bd), stripe = M(0x23508c), sole = M(0x7ccb3a), screen = M(0x46505a), grey = M(0x9aa1a8);
-  const g = new THREE.Group();
-  const add = (parent, geo, mat, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); o.castShadow = true; parent.add(o); return o; };
-  const joint = (parent, x, y, z = 0) => { const p = new THREE.Group(); p.position.set(x, y, z); parent.add(p); return p; };
-  const cap = (r0, r1, l) => new THREE.CylinderGeometry(r0, r1, l, 16).translate(0, -l / 2, 0);
-  // A limb with muscle: radii at even steps from top to bottom.
-  const limbShape = (l, radii) => new THREE.LatheGeometry(new THREE.SplineCurve(radii.map((r, i) => new THREE.Vector2(r, (-l * i) / (radii.length - 1)))).getPoints(14).reverse(), 16);
-
-  // Singlet painted on the torso: u runs round from the chest (0) to the back (0.5), v is height.
-  const singlet = canvas(512, (c, s) => {
-    c.fillStyle = shirt; c.fillRect(0, 0, s, s);
-    const fold = c.createLinearGradient(0, s * 0.55, 0, s); fold.addColorStop(0, 'rgb(120 130 150 / 0)'); fold.addColorStop(1, 'rgb(120 130 150 / .28)');
-    c.fillStyle = fold; c.fillRect(0, 0, s, s);
-    c.strokeStyle = 'rgb(110 120 140 / .16)'; c.lineWidth = 5;
-    for (let k = 0; k < 14; k++) { const x = (k / 14) * s; c.beginPath(); c.moveTo(x, s); c.quadraticCurveTo(x + 14, s * 0.8, x - 6, s * 0.62); c.stroke(); }
-    c.fillStyle = SKIN;
-    const Y = (h) => (1 - h / 0.55) * s; // height on the torso in metres
-    for (const mirror of [false, true]) {
-      const X = (u) => (mirror ? 1 - u : u) * s;
-      c.beginPath(); c.moveTo(X(0.17), Y(0.55)); c.lineTo(X(0.17), Y(0.4)); c.quadraticCurveTo(X(0.19), Y(0.29), X(0.27), Y(0.27));
-      c.quadraticCurveTo(X(0.42), Y(0.28), X(0.445), Y(0.39)); c.quadraticCurveTo(X(0.44), Y(0.45), X(0.38), Y(0.55)); c.fill();
-      c.beginPath(); c.moveTo(X(0), Y(0.42)); c.quadraticCurveTo(X(0.07), Y(0.42), X(0.09), Y(0.55)); c.lineTo(X(0), Y(0.55)); c.fill();
-    }
-    c.beginPath(); c.moveTo(0.42 * s, 0); c.quadraticCurveTo(0.5 * s, Y(0.4), 0.58 * s, 0); c.fill();
-  });
-  const torso = joint(g, 0, 0.95); torso.rotation.x = 0.13;
-  const outline = [[0.15, 0], [0.143, 0.08], [0.146, 0.18], [0.163, 0.29], [0.172, 0.38], [0.158, 0.45], [0.1, 0.505], [0.055, 0.535], [0.045, 0.55]];
-  const body = new THREE.LatheGeometry(new THREE.SplineCurve(outline.map(([x, y]) => new THREE.Vector2(x, y))).getPoints(26), 32);
-  const p = body.attributes.position, uv = body.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setY(i, p.getY(i) / 0.55);
-  add(torso, body, new THREE.MeshLambertMaterial({ map: singlet })).scale.set(1.16, 1, 0.74);
-  add(torso, new THREE.CylinderGeometry(0.157, 0.163, 0.06, 32), black, 0, 0.005).scale.set(1.16, 1, 0.78);
-  add(torso, new THREE.SphereGeometry(0.158, 20, 14), black, 0, -0.05, -0.012).scale.set(1.12, 0.78, 0.86);
-  add(torso, new THREE.CylinderGeometry(0.05, 0.06, 0.13, 14), skin, 0, 0.58, 0.012);
-
-  const head = joint(torso, 0, 0.685, 0.03); head.rotation.x = -0.1;
-  add(head, new THREE.SphereGeometry(0.105, 24, 18), skin).scale.set(0.84, 1.18, 0.98);
-  add(head, new THREE.SphereGeometry(0.106, 24, 14, 0, 6.3, 1.2, 0.62), hair, 0, 0.004, -0.007).scale.set(0.87, 1.12, 1);
-  add(head, new THREE.SphereGeometry(0.114, 24, 14, 0, 6.3, 0, 1.45), black, 0, 0.022, -0.004).scale.set(0.9, 1.02, 1.03);
-  add(head, new THREE.CylinderGeometry(0.075, 0.08, 0.008, 20, 1, false, Math.PI / 2, Math.PI), black, 0, 0.022, -0.1).rotation.x = -0.32;
-  add(head, new THREE.CylinderGeometry(0.093, 0.09, 0.036, 20, 1, true, -1.15, 2.3), M(0x23282e, { side: THREE.DoubleSide }), 0, 0.012, 0.014);
-  for (const side of [-1, 1]) {
-    add(head, new THREE.SphereGeometry(0.024, 10, 8), skin, 0.089 * side, -0.004, -0.004).scale.set(0.45, 1.2, 0.8);
-    add(head, new THREE.SphereGeometry(0.011, 8, 6), black, 0.097 * side, -0.012, 0.004);
-  }
-
-  g.userData.limbs = [1, -1].map((side) => { // -1 is the runner's right
-    const hip = joint(g, 0.088 * side, 0.93), knee = joint(hip, 0, -0.43), ankle = joint(knee, 0, -0.4);
-    add(hip, limbShape(0.44, [0.09, 0.093, 0.084, 0.068, 0.054]), skin);
-    add(hip, cap(0.1, 0.112, 0.2), black).scale.z = 1.05;
-    add(knee, new THREE.SphereGeometry(0.054, 14, 10), skin);
-    add(knee, limbShape(0.4, [0.05, 0.05, 0.044, 0.036, 0.032]), skin);
-    add(knee, limbShape(0.24, [0.056, 0.063, 0.061, 0.053, 0.046]), black, 0, -0.04, -0.003);
-    add(knee, cap(0.045, 0.037, 0.12), sock, 0, -0.28);
-    for (const y of [-0.295, -0.315]) add(knee, cap(0.0455, 0.045, 0.008), stripe, 0, y);
-    const shoe = joint(ankle, 0, -0.045, 0.055);
-    add(shoe, new THREE.CapsuleGeometry(0.043, 0.17, 6, 14).rotateX(Math.PI / 2), white, 0, 0.014).scale.set(0.95, 1.05, 1);
-    add(shoe, new THREE.CapsuleGeometry(0.047, 0.18, 6, 14).rotateX(Math.PI / 2), white, 0, -0.012).scale.y = 0.48;
-    add(shoe, new THREE.CapsuleGeometry(0.046, 0.18, 6, 14).rotateX(Math.PI / 2), sole, 0, -0.026).scale.y = 0.36;
-
-    const shoulder = joint(torso, 0.193 * side, 0.445), elbow = joint(shoulder, 0, -0.29);
-    shoulder.rotation.z = 0.2 * side;
-    add(shoulder, new THREE.SphereGeometry(0.06, 16, 12), skin, -0.008 * side, -0.008).scale.set(1, 1.1, 1);
-    add(shoulder, limbShape(0.29, [0.055, 0.053, 0.048, 0.04, 0.036]), skin);
-    add(elbow, new THREE.SphereGeometry(0.037, 12, 10), skin);
-    add(elbow, limbShape(0.25, [0.037, 0.042, 0.036, 0.028, 0.024]), skin);
-    add(elbow, new THREE.SphereGeometry(0.038, 12, 10), skin, 0, -0.285).scale.set(0.8, 1.15, 1);
-    if (side < 0) {
-      add(shoulder, cap(0.054, 0.051, 0.07), black, 0, -0.12);
-      add(shoulder, new THREE.BoxGeometry(0.016, 0.15, 0.082), black, -0.056, -0.15, -0.012);
-      add(shoulder, new THREE.BoxGeometry(0.004, 0.132, 0.066), screen, -0.066, -0.15, -0.012);
-    } else {
-      add(elbow, cap(0.03, 0.03, 0.022), black, 0, -0.205);
-      add(elbow, new THREE.CylinderGeometry(0.021, 0.021, 0.012, 14).rotateZ(Math.PI / 2), grey, 0.032, -0.216);
-    }
-    return { side, hip, knee, ankle, shoulder, elbow };
-  });
-  g.userData.pose = (phase) => {
-    torso.rotation.y = Math.sin(phase) * 0.09;
-    for (const l of g.userData.limbs) {
-      const a = phase + (l.side > 0 ? 0 : Math.PI), s = Math.sin(a), c = Math.cos(a);
-      l.hip.rotation.x = -0.15 - s * 0.62; // negative swings the leg forward (+z)
-      l.knee.rotation.x = 0.25 + Math.max(0, c) * 1.35;
-      l.ankle.rotation.x = -0.1 + Math.max(0, -s) * 0.45;
-      l.shoulder.rotation.x = 0.1 + s * 0.55; l.elbow.rotation.x = -1.6; l.elbow.rotation.z = -0.28 * l.side;
-    }
-  };
-  bake(g);
-  g.visible = false;
-  return g;
-}
-
-/** Merge the plain parts on each joint into one mesh, so several runners stay cheap to draw. */
-function bake(group) {
+/** Merge the plain parts of a model into one mesh, so it stays cheap to draw. */
+export function bake(group) {
   for (const o of group.children) if (o.isGroup) bake(o);
   const plain = group.children.filter((o) => o.isMesh && !o.material.map);
   if (plain.length < 2) return;

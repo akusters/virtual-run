@@ -1,4 +1,5 @@
 // Real land heights and large water, from the public Terrain Tiles data set on AWS.
+import { keptBytes } from './kept.js';
 const Z = 13, SIZE = 256, MAX_TILES = 90, REACH = 1100; // metres of land wanted either side of the route
 const URL_BASE = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 
@@ -63,9 +64,8 @@ export class Terrain {
 }
 
 async function tile(x, y) {
-  const res = await fetch(`${URL_BASE}/${Z}/${x}/${y}.png`, { signal: AbortSignal.timeout(25000) });
-  if (!res.ok) throw new Error(`elevation server answered ${res.status}`);
-  const bitmap = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const blob = await keptBytes(`${URL_BASE}/${Z}/${x}/${y}.png`, { signal: AbortSignal.timeout(25000) }, (status) => `elevation server answered ${status}`);
+  const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   const c = document.createElement('canvas'); c.width = c.height = SIZE;
   const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bitmap, 0, 0);
   return g.getImageData(0, 0, SIZE, SIZE).data;

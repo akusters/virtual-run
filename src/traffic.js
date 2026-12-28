@@ -16,10 +16,10 @@ const DECK = ['runner', 'runner', 'runner', 'runner', 'runners', 'runners', 'dog
 
 export class Traffic {
   /** `room` moves oncoming people further left, for when several recorded runners share the road. */
-  constructor(length, seed = 7, room = 0) {
-    this.room = room;
+  constructor(length, seed = 7, room = 0, { cold = false, festive = false, patriot = false, field = 0, both = false } = {}) {
+    this.room = room; this.cold = cold; this.festive = festive; this.patriot = patriot; this.field = field; this.both = both;
     this.length = length; this.r = rng(seed); this.groups = []; this.decks = { 1: [], '-1': [] };
-    for (const dir of [1, -1]) for (let i = 0; i < 6; i++) this.groups.push({ dir, off: true });
+    for (const dir of [1, -1]) for (let i = 0; i < (!field ? 6 : dir > 0 ? 6 + field * 3 : both ? 3 + field : 0); i++) this.groups.push({ dir, off: true });
   }
 
   pick(list) { return list[Math.floor(this.r() * list.length)]; }
@@ -36,8 +36,17 @@ export class Traffic {
       hat: covered ? null : this.r() < 0.28 ? this.pick(BRIGHT) : null, shades: this.r() < 0.25, beard: !female && age !== 'child' && age !== 'teen' && this.r() < 0.35,
       sleeves: covered ? 'long' : sport ? this.pick(['none', 'short', 'short', 'long']) : this.pick(['short', 'long', 'long']),
       legs: covered ? 'long' : sport ? this.pick(female ? ['shorts', 'tights', 'tights'] : ['shorts', 'shorts', 'tights']) : this.pick(['long', 'long', 'shorts']),
-      side: 0, back: 0, ...over,
+      side: 0, back: 0, ...over, age,
     };
+    if (SKIN.indexOf(p.skin) > 3 && age !== 'older' && !over.hair) p.hair = HAIR[this.r() < 0.7 ? 0 : 1];
+    if (this.cold && age !== 'child' && !over.sleeves) { p.sleeves = this.r() < 0.85 ? 'long' : 'short'; if (!sport || this.r() < 0.75) p.legs = sport ? 'tights' : 'long'; if (!covered && over.hat === undefined && this.r() < 0.4) p.hat = this.pick(BRIGHT); }
+    if (this.festive && over.festive !== false && this.r() < 0.45) { p.top = this.pick([0xc4161c, 0xc4161c, 0x147a3c, 0xf2f2ee]); if (!covered && this.r() < 0.6) p.hat = this.pick([0xc4161c, 0x147a3c]); }
+    if (this.patriot && over.festive !== false && this.r() < 0.8) { // Fourth of July
+      if (this.r() < 0.5) { p.usa = true; p.top = 0xf2f1ec; } else p.top = this.pick([0xb8202e, 0x24366f, 0xf2f1ec]);
+      if (!covered && this.r() < 0.55) p.hat = this.pick([0xb8202e, 0x24366f, 0xf2f1ec]);
+      if (this.r() < 0.4) p.bottom = this.pick([0x24366f, 0xb8202e]);
+    }
+    if (this.field && kind === 'run') p.bib = 1 + Math.floor(this.r() * 63);
     if (p.style === 'none') p.hat ??= this.r() < 0.4 ? this.pick(BRIGHT) : null;
     return p;
   }
@@ -46,6 +55,7 @@ export class Traffic {
 
   /** A new group. `lane` is metres from the centre line; members spread outwards from it. */
   make(dir) {
+    if (this.field) return this.racers(dir);
     if (!this.decks[dir].length) { const d = [...DECK]; for (let i = d.length - 1; i; i--) { const j = Math.floor(this.r() * (i + 1)); [d[i], d[j]] = [d[j], d[i]]; } this.decks[dir] = d; }
     const type = this.decks[dir].pop(), two = [{ side: 0, back: 0 }, { side: 0.68, back: 0.15 }];
     const g = { type, dir, people: [], dogs: [] };
@@ -71,6 +81,16 @@ export class Traffic {
     return g;
   }
 
+  /** People in the same race, wearing numbers. */
+  racers(dir) {
+    const n = this.r() < 0.55 ? 1 : this.r() < 0.7 ? 2 : 3, pace = this.span(2.25, 3.9);
+    const g = { type: n > 1 ? 'runners' : 'runner', dir, kind: 'run', dogs: [], people: Array.from({ length: n }, (_, i) => this.person('run', { side: i === 1 ? 0.72 : 0, back: i === 2 ? 1.5 : i * 0.25, ...(this.r() < 0.1 ? { age: 'teen' } : {}) })) };
+    g.lane = dir < 0 ? LANES[dir].run + this.room : this.pick(this.field > 2 && !this.both ? [1.1, 1.75, 2.4, -2.5] : [1.1, 1.75, 2.4]);
+    if (g.lane > 2 && dir > 0) for (const p of g.people) p.side = 0; // stay on the road
+    g.width = Math.max(...g.people.map((p) => p.side)); g.long = Math.max(...g.people.map((p) => p.back)) + 0.8; g.speed = g.pace = pace;
+    return g;
+  }
+
   /** Would these two brush past each other? */
   clash(a, b) { return a.dir === b.dir && a.lane < b.lane + b.width + 0.4 && b.lane < a.lane + a.width + 0.4; }
 
@@ -81,7 +101,7 @@ export class Traffic {
       const overtakes = dir > 0 && g.pace > mySpeed + 0.2 && me > BEHIND;
       const d = me + (first ? this.span(14, AHEAD) : overtakes ? -this.span(BEHIND - 12, BEHIND - 2) : this.span(AHEAD - 45, AHEAD));
       if (d < 2 || d > this.length - 2) continue;
-      if (this.groups.some((o) => !o.off && o.dir === dir && this.clash(o, g) && Math.abs(o.d - d) < 9 + g.long + o.long)) continue;
+      if (this.groups.some((o) => !o.off && o.dir === dir && this.clash(o, g) && Math.abs(o.d - d) < (this.field ? 9 - this.field * 1.7 : 9) + g.long + o.long)) continue;
       this.waiting[i] = null; this.groups[i] = Object.assign(g, { d, off: false });
       return;
     }

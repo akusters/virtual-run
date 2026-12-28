@@ -21,6 +21,7 @@
       <input id="file" type="file" class="hidden">
       <button id="map" hidden>Load real scenery</button>
     </div>
+    <p id="about" class="note" hidden></p>
     <p id="routeNote" class="note" role="status">Open your race file, or a GPX exported from Garmin Connect or Strava.</p>
   </section>
   <section>
@@ -39,12 +40,15 @@
   </section>
   <section class="row options">
     <label><input type="checkbox" id="metric"> Kilometres</label>
+    <label id="dayRow" hidden><input type="checkbox" id="raceday"> Race day: arches, aid stations, crowd, runners with numbers</label>
     <label id="pastRow" hidden><input type="checkbox" id="allPast"> Race all my past runs of this course</label>
     <label><input type="checkbox" id="company"> Other people on the course</label>
+    <label><input type="checkbox" id="sound"> Sound</label>
     <label><input type="checkbox" id="steady"> Steady camera (no head bob)</label>
   </section>
   <div id="go">
     <button id="preview">Preview course</button>
+    <button id="resume" hidden></button>
     <button id="start" class="primary">Start run</button>
   </div>
 </main>
@@ -59,6 +63,7 @@
     <div class="stat" id="cadStat"><b id="cad"></b><span>steps/min</span></div>
   </div>
   <div id="alert" role="status" hidden></div>
+  <div id="sight" role="status" hidden></div>
   <div id="bottom">
     <div id="incline"><span>Set incline</span><b id="grade"></b></div>
     <div id="credit" hidden>Map data © OpenStreetMap contributors</div>
@@ -105,7 +110,7 @@
   <h2 id="doneTitle"></h2>
   <p id="doneFacts"></p>
   <p class="note" id="doneNote"></p>
-  <button id="again" class="primary">Back to routes</button>
+  <div class="row"><button id="keep" hidden>Save to race against</button><button id="again" class="primary">Back to routes</button></div>
 </dialog>
 <script type="module" src="/src/main.js"></script>
 </body>
