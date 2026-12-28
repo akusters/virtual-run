@@ -1,10 +1,13 @@
 // First-person 3D world generated around a route.
 import * as THREE from 'three';
-import { makePlants, makeRunner, makeSky, makeTextures, tuftModel } from './look.js';
+import { LIGHTHOUSES } from './landmarks.js';
+import { makeLighthouse, makePlants, makeRunner, makeSky, makeTextures, makeWater, tuftModel } from './look.js';
+import { seatRoute } from './terrain.js';
 
 const CELL = 10, CHUNK = 16, SIZE = CELL * CHUNK, VIEW = 720; // metres
 const REACH = 250, HASH = 50;
 const HAZE = 0xc3d3de, SUN = new THREE.Vector3(-0.62, 0.6, 0.42).normalize();
+const SAND = new THREE.Color(0.62, 0.54, 0.4);
 const NEAR = 60; // metres within which plants are drawn as full models
 
 const hash = (a, b, s = 0) => {
@@ -74,13 +77,14 @@ class Tracks {
 
 /** Ground height everywhere, blended from the route's own elevation profile. */
 class Ground {
-  constructor(route) {
-    this.cells = new Map(); this.cache = new Map();
-    this.mean = route.y.reduce((a, b) => a + b, 0) / route.n;
+  constructor(route, terrain) {
+    this.cells = new Map(); this.cache = new Map(); this.terrain = terrain;
+    const heights = terrain ? seatRoute(route, terrain) : route.y;
+    this.mean = heights.reduce((a, b) => a + b, 0) / route.n;
     for (let i = 0; i < route.n; i += 2) {
       const k = `${Math.floor(route.x[i] / HASH)},${Math.floor(route.z[i] / HASH)}`;
       if (!this.cells.has(k)) this.cells.set(k, []);
-      this.cells.get(k).push(route.x[i], route.y[i], route.z[i]);
+      this.cells.get(k).push(route.x[i], heights[i], route.z[i]);
     }
   }
 
@@ -111,6 +115,13 @@ class Ground {
       const k = (f * f * f) / (d2 + 150);
       sum += y * k; w += k;
     });
+    const real = this.terrain?.at(x, z);
+    if (real) { // the road's own height beside the road, easing into the real land
+      const t = Math.min(1, Math.max(0, (Math.sqrt(best) - 9) / 26)), k = t * t * (3 - 2 * t);
+      v = (sum / w) * (1 - k) + real.land * k;
+      this.cache.set(key, v);
+      return v;
+    }
     // Gentle invented relief, only away from the route where the real height is unknown.
     const away = Math.min(1, Math.max(0, (Math.sqrt(best) - 30) / 200));
     v = sum / w + away * 7 * (Math.sin(x / 97 + z / 180) + Math.sin(z / 71 - x / 230));
@@ -163,13 +174,14 @@ export class World {
     this.matGround = untile(new THREE.MeshLambertMaterial({ map: tex.grass, vertexColors: true }), 1.9);
     this.matWalls = [tex.siding, tex.brick].map((map) => new THREE.MeshLambertMaterial({ map, vertexColors: true, side: THREE.DoubleSide }));
     this.matRoof = new THREE.MeshLambertMaterial({ map: tex.shingle, vertexColors: true, side: THREE.DoubleSide });
-    this.matWater = new THREE.MeshPhongMaterial({ color: 0x33586b, specular: 0x9fb4c0, shininess: 60, side: THREE.DoubleSide });
+    this.matWater = makeWater(SUN, HAZE);
     const lay = (color, k, map, boost) => {
       const m = new THREE.MeshLambertMaterial({ color, map: map ?? null, polygonOffset: true, polygonOffsetFactor: -k, polygonOffsetUnits: -k * 2 });
       return map ? untile(m, boost) : m;
     };
     this.matShoulder = lay(0xb5a88f, 1, tex.gravel, 5); this.matRoad = lay(0xc4c3bd, 2, tex.asphalt, 15); this.matPath = lay(0xb4b4b2, 3, tex.asphalt, 15);
     this.matLine = lay(0xe9e6da, 4); this.matYellow = lay(0xd9a935, 4);
+    this.matGolf = { course: lay(0x8b9a5e, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4) };
     const [tuft, tuftMat] = tuftModel(tex);
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
     this.scene.add(this.tufts);
@@ -183,9 +195,9 @@ export class World {
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
   }
 
-  load(route, unit) {
+  load(route, unit, terrain = null) {
     this.clear();
-    this.route = route; this.ground = new Ground(route);
+    this.route = route; this.ground = new Ground(route, terrain); this.terrain = terrain;
     this.chunks = new Map(); this.look = null; this.tuftAt = null;
     this.group = new THREE.Group(); this.scene.add(this.group);
     const line = Array.from({ length: route.n }, (_, i) => ({ x: route.x[i], z: route.z[i] }));
@@ -203,6 +215,8 @@ export class World {
     this.addRibbon(lines.flatMap((pts) => [-2.6, 2.6].map((shift) => ({ pts, width: 0.1, shift }))), this.matLine, 0.17);
     this.addDashes();
     this.addMarkers(unit);
+    this.golf = []; this.lighthouses = [];
+    if (route.project) for (const l of LIGHTHOUSES) this.addLighthouse({ ...route.project(l), height: l.height });
   }
 
   clear() {
@@ -230,10 +244,47 @@ export class World {
     for (const w of this.map.water) w.level = Math.min(...w.pts.map((p) => this.ground.height(p.x, p.z))) - 0.25;
     this.ground.water = this.map.water; this.ground.cache.clear(); this.tuftAt = null;
     for (const w of this.map.water) this.addWater(w);
+    this.golf = map.golf.map(bounded);
+    for (const s of this.golf) this.addGolf(s);
+    for (const l of map.lighthouses) this.addLighthouse(l);
+    // The tower stands in for its own footprint.
+    this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => b.hit(l.x, l.z) && bestBox(b.pts).area < 160));
     for (const r of map.roads) this.tracks.add(r.pts, r.width / 2);
     this.addRibbon(map.roads, this.matRoad, 0.1);
     for (const g of this.chunks.values()) this.drop(g);
     this.chunks.clear();
+  }
+
+  addLighthouse({ x, z, height }) {
+    if (this.ground.distanceToRoute(x, z, 1500) >= 1500) return;
+    // Map data gives a more exact spot for one that is already standing.
+    let spot = this.lighthouses.find((l) => Math.hypot(l.x - x, l.z - z) < 200);
+    if (!spot) this.lighthouses.push(spot = { tower: makeLighthouse(height) });
+    spot.x = x; spot.z = z;
+    spot.tower.position.set(x, this.ground.height(x, z), z); this.group.add(spot.tower);
+    this.tracks.add([{ x, z }, { x: x + 0.1, z }], 7); // keeps plants off its base
+  }
+
+  /** Mown grass and sand, cut to shape and draped over the land. */
+  addGolf({ kind, pts }) {
+    const lift = { course: 0.02, fairway: 0.04, tee: 0.06, green: 0.06, bunker: 0.08 }[kind], g = this.ground, pos = [], uv = [];
+    const drape = (a, b, c) => {
+      const d = [[a, b, c], [b, c, a], [c, a, b]].map((t) => [Math.hypot(t[0].x - t[1].x, t[0].z - t[1].z), t]).sort((p, q) => q[0] - p[0])[0];
+      if (d[0] > 6) { const [p, q, r] = d[1], m = { x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 }; drape(p, m, r); drape(m, q, r); return; }
+      for (const p of (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x) > 0 ? [a, c, b] : [a, b, c]) { pos.push(p.x, g.height(p.x, p.z) + lift, p.z); uv.push(p.x / 2.4, p.z / 2.4); }
+    };
+    for (const t of THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p.x, p.z)), [])) drape(...t.map((i) => pts[i]));
+    if (!pos.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const mesh = new THREE.Mesh(geo, this.matGolf[kind]); mesh.receiveShadow = true; this.group.add(mesh);
+    if (kind !== 'green') return;
+    const x = pts.reduce((a, p) => a + p.x, 0) / pts.length, z = pts.reduce((a, p) => a + p.z, 0) / pts.length, y = g.height(x, z);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.4, 6), this.matLine); pole.position.set(x, y + 1.2, z);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.45), this.matFlag ??= new THREE.MeshLambertMaterial({ color: 0xc8322b, side: THREE.DoubleSide })); flag.position.set(x + 0.38, y + 2.15, z);
+    pole.castShadow = flag.castShadow = true; this.group.add(pole, flag);
   }
 
   addWater({ pts, level }) {
@@ -313,15 +364,21 @@ export class World {
   buildChunk(ci, cj) {
     const g = this.ground, group = new THREE.Group(), x0 = ci * SIZE, z0 = cj * SIZE, n = CHUNK + 1;
     const overlaps = (s) => s.x1 >= x0 && s.x0 <= x0 + SIZE && s.z1 >= z0 && s.z0 <= z0 + SIZE;
+    // Every lattice point's real water level, so land and lake meet along the true shoreline.
+    const levels = [], wetAt = (x, z) => { const q = this.terrain?.at(x, z); return !!q && q.shore === q.shore && g.height(x, z) < q.shore + 0.35; };
+    let lake = NaN;
+    if (this.terrain?.hasWater) for (let j = 0; j < n; j += 1) for (let i = 0; i < n; i += 1) { const q = this.terrain.at(x0 + i * CELL, z0 + j * CELL); if (q && q.shore === q.shore) levels.push(q.shore); }
+    if (levels.length) { levels.sort((a, b) => a - b); lake = levels[levels.length >> 1]; }
     const water = this.map?.water.filter(overlaps) ?? [], woods = this.map?.woods.filter(overlaps) ?? [];
-    const buildings = this.map?.buildings.filter(overlaps) ?? [];
+    const buildings = this.map?.buildings.filter(overlaps) ?? [], golf = this.golf.filter(overlaps);
     const pos = [], nor = [], uv = [], col = [], idx = [], c = new THREE.Color();
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const x = x0 + i * CELL, z = z0 + j * CELL, wi = ci * CHUNK + i, wj = cj * CHUNK + j;
       const patch = Math.sin(x / 61 + 1) * Math.sin(z / 83) + Math.sin(x / 23 + z / 31) * 0.5, dry = 0.5 + patch * 0.28 + hash(wi, wj) * 0.2;
       c.setRGB(0.3 + dry * 0.2, 0.42 + dry * 0.1, 0.17 + dry * 0.07);
       if (woods.some((w) => w.hit(x, z))) c.multiplyScalar(0.6);
-      const m = g.slope(wi, wj);
+      const m = g.slope(wi, wj), above = g.lattice(wi, wj) - lake;
+      if (above < 0.7) c.lerp(SAND, Math.min(1, (0.7 - above) / 0.5));
       pos.push(x, g.lattice(wi, wj), z); nor.push(m.x, m.y, m.z); uv.push(x / 3.2, z / 3.2); col.push(c.r, c.g, c.b);
       if (i < CHUNK && j < CHUNK) { const a = j * n + i; idx.push(a, a + n, a + 1, a + 1, a + n, a + n + 1); }
     }
@@ -332,6 +389,10 @@ export class World {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.setIndex(idx);
     const land = new THREE.Mesh(geo, this.matGround); land.receiveShadow = true; group.add(land);
+    if (lake === lake) {
+      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(SIZE, SIZE).rotateX(-Math.PI / 2), this.matWater);
+      sheet.position.set(x0 + SIZE / 2, lake, z0 + SIZE / 2); group.add(sheet);
+    }
 
     const spots = this.plants.map(() => []);
     for (let k = 0; k < 260; k++) {
@@ -339,7 +400,8 @@ export class World {
       const grove = Math.sin(x / 70 + 2) + Math.sin(z / 55) + Math.sin((x + z) / 120);
       const wooded = this.map ? woods.some((w) => w.hit(x, z)) : grove > 0.7;
       if (roll > (wooded ? 0.8 : this.map ? 0.1 : 0.15)) continue;
-      if (this.tracks.blocked(x, z, 3.4)) continue;
+      if (this.tracks.blocked(x, z, 3.4) || (lake === lake && (wetAt(x, z) || g.height(x, z) < lake + 0.7 && g.height(x, z) > lake - 3))) continue;
+      if (golf.some((s) => s.kind !== 'course' && s.hit(x, z))) continue;
       if (water.some((w) => w.hit(x, z)) || buildings.some((b) => b.hit(x, z))) continue;
       const pick = hash(ci * 31 + k, cj, 11), pines = hash(Math.floor(x / 90), Math.floor(z / 90), 5) > 0.6;
       const kind = pick > 0.82 ? 4 : pines && pick < 0.6 ? 3 : pick < 0.3 ? 0 : pick < 0.56 ? 1 : 2;
@@ -420,13 +482,14 @@ export class World {
     this.tuftAt = [x, z];
     const S = 0.75, R = 27, m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
     const water = this.map?.water ?? [], buildings = this.map?.buildings ?? [], close = (s) => s.x1 > x - R && s.x0 < x + R && s.z1 > z - R && s.z0 < z + R;
-    const solid = [...water, ...buildings].filter(close), P = new THREE.Vector3(), size = new THREE.Vector3();
+    const mown = this.golf.filter(close), solid = [...water, ...buildings, ...mown.filter((s) => s.kind !== 'course')].filter(close), P = new THREE.Vector3(), size = new THREE.Vector3();
     let n = 0;
     for (let i = Math.floor((x - R) / S); i <= (x + R) / S; i++) for (let j = Math.floor((z - R) / S); j <= (z + R) / S; j++) {
       const px = (i + hash(i, j, 21)) * S, pz = (j + hash(i, j, 22)) * S, d = Math.hypot(px - x, pz - z), roll = hash(i, j, 23);
       if (n >= 5200 || d > R || roll < d / R - 0.25 || this.tracks.blocked(px, pz, 0.35) || solid.some((s) => s.hit(px, pz))) continue;
+      if (this.terrain?.hasWater) { const w = this.terrain.at(px, pz); if (w && w.shore === w.shore && this.ground.height(px, pz) < w.shore + 0.7) continue; }
       q.setFromAxisAngle(up, roll * 40);
-      const k = (0.4 + hash(i, j, 24) * 0.6) * Math.min(1, (R - d) / 6);
+      const k = (0.4 + hash(i, j, 24) * 0.6) * Math.min(1, (R - d) / 6) * (mown.some((s) => s.hit(px, pz)) ? 0.45 : 1);
       this.tufts.setMatrixAt(n, m.compose(P.set(px, this.ground.height(px, pz), pz), q, size.setScalar(k)));
       const v = 0.8 + hash(i, j, 25) * 0.35; this.tufts.setColorAt(n++, c.setRGB(0.36 * v, 0.44 * v, 0.2 * v));
     }
@@ -499,7 +562,7 @@ export class World {
     // The shadow area travels with the runner, in whole steps so edges do not shimmer.
     const sx = Math.round((p.x + fx * 32) / 4) * 4, sz = Math.round((p.z + fz * 32) / 4) * 4, sy = Math.round(y / 4) * 4;
     this.sun.target.position.set(sx, sy, sz); this.sun.position.set(sx, sy, sz).addScaledVector(SUN, 120);
-    if (this.motion) this.sky.material.uniforms.time.value += dt;
+    if (this.motion) { this.sky.material.uniforms.time.value += dt; this.matWater.uniforms.time.value += dt; }
     this.renderer.render(this.scene, this.camera);
   }
 }

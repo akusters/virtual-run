@@ -288,6 +288,56 @@ export function makeSky(sun, horizon) {
   return mesh;
 }
 
+/** A white tapered tower with a gallery and glass lantern room. */
+export function makeLighthouse(height) {
+  const g = new THREE.Group(), k = height / 33;
+  const white = new THREE.MeshLambertMaterial({ color: 0xf3f1ea }), dark = new THREE.MeshLambertMaterial({ color: 0x23282b }), glass = new THREE.MeshPhongMaterial({ color: 0x9fb9c4, shininess: 90 });
+  const add = (geo, mat, y, x = 0, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * k, y * k, z * k); m.scale.setScalar(k); m.castShadow = true; g.add(m); return m; };
+  add(new THREE.CylinderGeometry(3.7, 3.9, 3, 32), white, 0.5);
+  add(new THREE.CylinderGeometry(2.1, 3.4, 25, 32), white, 14.5);
+  add(new THREE.CylinderGeometry(2.7, 2.1, 1.2, 32), white, 27.4);
+  add(new THREE.CylinderGeometry(3.1, 3.1, 0.25, 32), dark, 28.1);
+  for (const y of [28.7, 29.2]) add(new THREE.TorusGeometry(3, 0.04, 6, 40).rotateX(Math.PI / 2), dark, y);
+  for (let i = 0; i < 16; i++) add(new THREE.CylinderGeometry(0.04, 0.04, 1.1, 5), dark, 28.7, Math.cos(i * Math.PI / 8) * 3, Math.sin(i * Math.PI / 8) * 3);
+  add(new THREE.CylinderGeometry(1.6, 1.6, 0.9, 10), dark, 28.7);
+  add(new THREE.CylinderGeometry(1.5, 1.5, 2, 10), glass, 30.1);
+  add(new THREE.CylinderGeometry(0.45, 0.45, 1.3, 12), new THREE.MeshBasicMaterial({ color: 0xfff0c0 }), 30.1);
+  for (let i = 0; i < 10; i++) add(new THREE.BoxGeometry(0.09, 2, 0.09), dark, 30.1, Math.cos(i * Math.PI / 5) * 1.52, Math.sin(i * Math.PI / 5) * 1.52);
+  add(new THREE.ConeGeometry(1.85, 1.5, 20), dark, 31.85);
+  add(new THREE.SphereGeometry(0.28, 10, 8), dark, 32.7);
+  for (let i = 0; i < 8; i++) { // narrow windows up the shaft
+    const y = 5 + (i >> 1) * 6, a = (i % 2) * Math.PI + (i >> 1) * 0.8, r = 3.4 - (1.3 * (y - 2)) / 25;
+    add(new THREE.BoxGeometry(0.75, 1.5, 0.3), dark, y, Math.sin(a) * r, Math.cos(a) * r).rotation.y = a;
+  }
+  return g;
+}
+
+/** Rippling water that mirrors the sky and fades into the same haze as the land. */
+export function makeWater(sun, haze) {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, fog: false,
+    uniforms: { sun: { value: sun }, time: { value: 0 }, haze: { value: new THREE.Vector3((haze >> 16) / 255, ((haze >> 8) & 255) / 255, (haze & 255) / 255) } },
+    vertexShader: 'varying vec3 p; varying float depth; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); p = w.xyz; vec4 v = viewMatrix * w; depth = -v.z; gl_Position = projectionMatrix * v; }',
+    fragmentShader: `
+      varying vec3 p; varying float depth; uniform vec3 sun, haze; uniform float time;
+      float h(vec2 q){ q = fract(q * vec2(123.34, 345.45)); q += dot(q, q + 34.345); return fract(q.x * q.y); }
+      float n(vec2 q){ vec2 i = floor(q), f = fract(q); f = f*f*(3.0-2.0*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x), mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x), f.y); }
+      float swell(vec2 q){ return n(q * vec2(0.16, 0.42) + time * vec2(0.16, 0.34)) * 1.3 + n(q * 0.9 - time * vec2(0.5, 0.2)) * 0.45 + n(q * 2.7 + time * 0.8) * 0.16; }
+      void main(){
+        vec2 q = mod(p.xz, 4096.0); float calm = 1.0 / (1.0 + depth * 0.012), s = swell(q);
+        vec3 m = normalize(vec3((s - swell(q + vec2(0.35, 0.0))) * calm, 0.9, (s - swell(q + vec2(0.0, 0.35))) * calm));
+        vec3 v = normalize(cameraPosition - p); float f = 0.03 + 0.97 * pow(1.0 - max(dot(m, v), 0.0), 5.0);
+        vec3 r = reflect(-v, m); vec3 sky = mix(vec3(0.50, 0.63, 0.74), vec3(0.08, 0.24, 0.52), pow(max(r.y, 0.0), 0.5));
+        vec3 c = mix(vec3(0.015, 0.105, 0.15), sky, clamp(f, 0.0, 0.72));
+        c += vec3(1.0, 0.86, 0.62) * pow(max(dot(r, sun), 0.0), 180.0) * 1.6 + vec3(0.6) * smoothstep(1.48, 1.72, s) * calm * 0.5;
+        gl_FragColor = vec4(c, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, haze, smoothstep(160.0, 700.0, depth));
+      }`,
+  });
+}
+
 /* ---------- the recorded runner ---------- */
 
 // Kit: backwards black cap, white singlet, black shorts and calf sleeves, blue socks,

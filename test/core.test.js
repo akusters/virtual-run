@@ -1,3 +1,4 @@
+import { findWater, seatRoute } from '../src/terrain.js';
 import { describe, expect, it } from 'vitest';
 import { parseHR, parseRSC, parseTreadmill } from '../src/sensors.js';
 import { buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
@@ -110,5 +111,37 @@ describe('map data', () => {
       { type: 'way', geometry: g, tags: { natural: 'water' } },
     ] }, (p) => ({ x: p.lon, z: -p.lat }));
     expect(r.buildings[0].height).toBe(32); expect(r.roads[0].width).toBe(12); expect(r.water).toHaveLength(1);
+  });
+});
+
+describe('terrain', () => {
+  // 100 x 100 pixels of 14 m: land rises to the west, a lake fills the east, with its bed showing far out.
+  const w = 100, h = Float32Array.from({ length: w * w }, (_, i) => { const x = i % w, y = Math.floor(i / w); return x < 40 ? 178 + (40 - x) * 0.4 + Math.sin(y + x * 2) * 0.1 : x < 90 ? 176.7 : 170 - y * 0.1; });
+  it('finds a lake with its offshore bed, and not the land', () => {
+    const l = findWater(h, w, 30);
+    expect(l[50 * w + 60]).toBeCloseTo(176.7, 3); expect(l[50 * w + 95]).toBeCloseTo(176.7, 3); expect(l[50 * w + 20]).toBeNaN();
+  });
+  it('ignores small flat patches', () => {
+    const f = h.map((_, i) => 200 + Math.sin(i * 1.7)); for (let y = 10; y < 20; y++) for (let x = 10; x < 20; x++) f[y * w + x] = 200;
+    expect(findWater(f, w, 14).every(Number.isNaN)).toBe(true);
+  });
+  it('keeps the road above water and on the land', () => {
+    const route = { n: 100, step: 5, x: Array.from({ length: 100 }, (_, i) => i), z: Array(100).fill(0), y: Array(100).fill(150) };
+    const y = seatRoute(route, { at: (x) => (x > 50 && x < 60 ? { land: 174, level: 176, shore: 176 } : { land: 180, level: NaN, shore: NaN }) });
+    expect(y[10]).toBeCloseTo(180, 5); expect(y[55]).toBeCloseTo(180, 5);
+  });
+});
+
+describe('landmarks and golf', () => {
+  it('reads golf shapes and lighthouses mapped as points or outlines', () => {
+    const sq = [[0, 0], [0, 1], [1, 1], [0, 0]].map(([lat, lon]) => ({ lat, lon }));
+    const r = parseOSM({ elements: [
+      { type: 'way', tags: { golf: 'green' }, geometry: sq }, { type: 'way', tags: { leisure: 'golf_course' }, geometry: sq },
+      { type: 'node', tags: { man_made: 'lighthouse', height: '33' }, lat: 2, lon: 3 },
+      { type: 'way', tags: { man_made: 'lighthouse', building: 'yes', height: '33 m' }, geometry: sq },
+      { type: 'node', tags: { man_made: 'lighthouse' }, lat: 5, lon: 5 },
+    ] }, (p) => ({ x: p.lon, z: p.lat }));
+    expect(r.golf.map((s) => s.kind)).toEqual(['green', 'course']); expect(r.woods).toEqual([]); expect(r.buildings).toEqual([]);
+    expect(r.lighthouses[0]).toEqual({ x: 3, z: 2, height: 33 }); expect(r.lighthouses.length).toBe(2);
   });
 });

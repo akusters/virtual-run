@@ -6,6 +6,7 @@ import { buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from './rout
 import { bluetoothSupported, connectSensor } from './sensors.js';
 import { fetchSurroundings, MAX_OSM_LENGTH } from './osm.js';
 import { Run } from './run.js';
+import { fetchTerrain } from './terrain.js';
 import { World } from './world.js';
 
 const $ = (id) => document.getElementById(id);
@@ -65,7 +66,7 @@ function raceLength(p) {
 function pickRace(i) {
   try {
     setRoute(raceRoute(races[i]));
-    $('routeNote').textContent = `You race your own ${clock(route.ghost?.total ?? 0)}, shown as the runner in white. Loading real buildings sends the course to OpenStreetMap’s public server.`;
+    $('routeNote').textContent = `You race your own ${clock(route.ghost?.total ?? 0)}, shown as the runner in white. Loading real scenery asks OpenStreetMap and an Amazon-hosted elevation service about this course.`;
     markRace(i);
   } catch (err) { $('routeNote').textContent = err.message; }
 }
@@ -94,27 +95,38 @@ $('file').onchange = async (e) => {
       return;
     }
     setRoute(buildRoute(parseGPX(text))); markRace(-1);
-    $('routeNote').textContent = 'Route loaded. Loading real surroundings sends its coordinates to OpenStreetMap’s public server.';
+    $('routeNote').textContent = 'Route loaded. Loading real scenery sends its coordinates to OpenStreetMap, and its general area to an Amazon-hosted elevation service.';
   } catch (err) { $('routeNote').textContent = err.message; }
   e.target.value = '';
 };
 
 $('map').onclick = async () => {
   const target = route;
-  if (target.length > MAX_OSM_LENGTH) { $('routeNote').textContent = 'This route is too long to load real surroundings (limit 35 km). It still runs with generated scenery.'; return; }
   $('map').disabled = true;
-  $('routeNote').textContent = 'Loading buildings and roads. This can take up to a minute.';
-  try {
-    const map = await fetchSurroundings(target);
-    if (route !== target) return;
-    world.setMap(map); target.map = map;
-    $('routeNote').textContent = `Added ${map.buildings.length} buildings and ${map.roads.length} roads. Map data © OpenStreetMap contributors.`;
-  } catch (err) {
-    if (route !== target) return;
-    $('map').disabled = false;
-    $('routeNote').textContent = `Could not load the surroundings (${err.message}). Try again, or run with generated scenery.`;
-  }
+  $('routeNote').textContent = 'Loading hills, water, buildings and roads. This can take up to a minute.';
+  // Two separate services: show whatever arrives, even if the other one fails.
+  const land = target.terrain ? Promise.resolve(target.terrain) : fetchTerrain(target);
+  const town = target.map ? Promise.resolve(target.map)
+    : target.length > MAX_OSM_LENGTH ? Promise.reject(new Error('routes over 35 km are too long')) : fetchSurroundings(target);
+  land.then((terrain) => {
+    if (route !== target || target.terrain) return;
+    target.terrain = terrain; showWorld();
+    $('routeNote').textContent = `Real hills${terrain.hasWater ? ' and water' : ''} added. Still loading buildings and roads.`;
+  }).catch(() => {});
+  const [a, b] = await Promise.allSettled([land, town]);
+  if (route !== target) return;
+  if (b.status === 'fulfilled' && !target.map) { target.map = b.value; world.setMap(target.map); }
+  const got = [], missing = [];
+  if (target.terrain) got.push(`real hills${target.terrain.hasWater ? ' and water' : ''}`); else missing.push(`hills and water (${a.reason.message})`);
+  if (target.map) got.push(`${target.map.buildings.length} buildings and ${target.map.roads.length} roads${target.map.golf.length ? ', a golf course' : ''}`); else missing.push(`buildings and roads (${b.reason.message})`);
+  $('routeNote').textContent = `${got.length ? `Added ${got.join(', ')}. ` : ''}${missing.length ? `Could not load ${missing.join(' or ')}. Tap again to retry.` : ''}`.trim();
+  $('map').disabled = !missing.length;
 };
+
+function showWorld() {
+  world.load(route, unit, route.terrain);
+  if (route.map) world.setMap(route.map);
+}
 
 const HELP = {
   watch: 'On the watch, open the Virtual Run activity and leave it on the pairing screen. Then connect here.',
@@ -182,8 +194,7 @@ $('metric').checked = unit === KM;
 $('metric').onchange = (e) => {
   unit = e.target.checked ? KM : MI; store.set('metric', e.target.checked);
   showFacts(); showRaces(races);
-  world.load(route, unit);
-  if (route.map) world.setMap(route.map);
+  showWorld();
 };
 $('steady').checked = store.get('steady', matchMedia('(prefers-reduced-motion: reduce)').matches);
 $('steady').onchange = (e) => { store.set('steady', e.target.checked); world.motion = !e.target.checked; };
@@ -199,7 +210,8 @@ $('start').onclick = () => {
   run = new Run(route.length);
   run.source = source; run.calibration = store.get('calibration', 1);
   run.manualSpeed = source === 'manual' ? store.get('manualSpeed', fromDisplay(unit === MI ? 6 : 10)) : 0;
-  $('credit').hidden = !route.map;
+  $('credit').hidden = !route.map && !route.terrain;
+  $('credit').textContent = [route.map && 'Map data © OpenStreetMap contributors', route.terrain && 'Elevation: Terrain Tiles, USGS 3DEP and others'].filter(Boolean).join('. ');
   belt = null; $('full').hidden = !document.fullscreenEnabled;
   running = true; shownGrade = null; world.look = null;
   document.body.classList.remove('setup');

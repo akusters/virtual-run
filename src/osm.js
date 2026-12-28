@@ -9,27 +9,40 @@ export function buildQuery(geo) {
   const every = Math.max(1, Math.ceil(geo.length / 100));
   const line = geo.filter((_, i) => i % every === 0 || i === geo.length - 1)
     .map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(',');
+  const wide = line.replace(/([^,]+,[^,]+),([^,]+,[^,]+)(?=,)/g, '$1'); // half the points will do for wide searches
   return `[out:json][timeout:40][maxsize:67108864];(
 way(around:90,${line})[building];
 way(around:90,${line})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|pedestrian)$"];
-way(around:200,${line})[natural~"^(water|wood)$"];
-way(around:200,${line})[landuse=forest];
+way(around:200,${wide})[natural~"^(water|wood)$"];
+way(around:200,${wide})[landuse=forest];
+way(around:250,${wide})[golf~"^(fairway|green|tee|bunker)$"];
+way(around:120,${wide})[leisure=golf_course];
+nwr(around:500,${wide})[man_made=lighthouse];
 );out geom;`;
 }
 
 const WIDTHS = { motorway: 14, trunk: 13, primary: 12, secondary: 10, tertiary: 9, service: 4, pedestrian: 4 };
 
 export function parseOSM(json, project) {
-  const out = { buildings: [], roads: [], water: [], woods: [] };
+  const out = { buildings: [], roads: [], water: [], woods: [], golf: [], lighthouses: [] };
   for (const w of json.elements ?? []) {
-    if (w.type !== 'way' || !w.geometry) continue;
-    const pts = w.geometry.filter(Boolean).map(project), t = w.tags ?? {};
+    const t = w.tags ?? {}, geo = w.type === 'node' ? [w] : w.geometry?.filter(Boolean) ?? [];
+    // Without a recorded height it may be a small harbour light or an old station house, not a tower.
+    if (t.man_made === 'lighthouse' && geo.length && parseFloat(t.height) >= 10) {
+      const mean = (k) => geo.reduce((a, p) => a + p[k], 0) / geo.length;
+      out.lighthouses.push({ ...project({ lat: mean('lat'), lon: mean('lon') }), height: parseFloat(t.height) });
+      continue;
+    }
+    if (w.type !== 'way') continue;
+    const pts = geo.map(project);
     if (pts.length < 2) continue;
     if (t.building) {
       const height = parseFloat(t.height) || parseFloat(t['building:levels']) * 3.2 || (/garage|shed/.test(t.building) ? 3 : 6.5);
       if (pts.length > 3) out.buildings.push({ pts: pts.slice(0, -1), height: Math.min(height, 400) });
     } else if (t.highway) {
       if (t.tunnel !== 'yes') out.roads.push({ pts, width: WIDTHS[t.highway] ?? 8 });
+    } else if (t.golf || t.leisure === 'golf_course') {
+      if (pts.length > 3) out.golf.push({ kind: t.golf ?? 'course', pts: pts.slice(0, -1) });
     } else if (pts.length > 3) {
       out[t.natural === 'water' ? 'water' : 'woods'].push({ pts });
     }
