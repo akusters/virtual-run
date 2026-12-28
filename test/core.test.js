@@ -190,3 +190,14 @@ describe('shore and park features', () => {
     expect(r.trees.length).toBe(4); expect(r.trees[3].needles).toBe(true);
   });
 });
+
+describe('ponds, tracks and football fields', () => {
+  it('joins split outlines, keeps islands, and finds a marked field', () => {
+    const g = (...p) => p.map(([lat, lon]) => ({ lat, lon })), way = (role, geometry) => ({ type: 'way', role, geometry });
+    const island = g([4, 4], [4, 5], [5, 5], [4, 4]), members = [way('outer', g([0, 0], [0, 9], [9, 9])), way('outer', g([0, 0], [9, 0], [9, 9])), way('inner', island)];
+    const r = parseOSM({ elements: [{ type: 'relation', tags: { natural: 'water', water: 'pond' }, members }, { type: 'relation', tags: { leisure: 'track' }, members }, { type: 'relation', tags: { natural: 'water' }, members: members.slice(0, 1) },
+      { type: 'way', tags: { leisure: 'pitch', sport: 'american_football' }, geometry: g([0, 0], [0, 9], [9, 9], [0, 0]) }] }, (p) => ({ x: p.lon, z: p.lat }));
+    expect(r.water.map((w) => [w.pts.length, w.holes.length])).toEqual([[4, 1]]);
+    expect(r.areas.map((a) => a.kind)).toEqual(['track', 'football']);
+  });
+});

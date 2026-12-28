@@ -1,12 +1,19 @@
 // Real surroundings from OpenStreetMap, through the public Overpass API.
 import { makeProjection } from './route.js';
 
+/** Whether a point lies in an outline. */
+export function inside(pts, x, z) {
+  let hit = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if (pts[i].z > z !== pts[j].z > z && x < ((pts[j].x - pts[i].x) * (z - pts[i].z)) / (pts[j].z - pts[i].z) + pts[i].x) hit = !hit;
+  return hit;
+}
+
 const ENDPOINT = 'https://overpass-api.de/api/interpreter';
 export const MAX_OSM_LENGTH = 35000; // metres; longer routes are too heavy for a free public server
 
 export function buildQuery(geo) {
-  // `around` accepts a polyline; ~90 points is plenty for a 90 m corridor.
-  const every = Math.max(1, Math.ceil(geo.length / 90));
+  // `around` accepts a polyline; ~85 points is plenty for a 90 m corridor.
+  const every = Math.max(1, Math.ceil(geo.length / 84));
   const line = geo.filter((_, i) => i % every === 0 || i === geo.length - 1)
     .map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(',');
   const wide = line.replace(/([^,]+,[^,]+),([^,]+,[^,]+)(?=,)/g, '$1'); // half the points will do for wide searches
@@ -14,6 +21,7 @@ export function buildQuery(geo) {
 way(around:90,${line})[building];
 way(around:90,${line})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|pedestrian)$"];
 way(around:200,${wide})[~"^(natural|leisure|landuse|amenity)$"~"^(water|wood|forest|beach|sand|park|garden|grass|pitch|playground|parking|golf_course)$"];
+rel(around:200,${wide})[~"^(water|leisure)$"~"^(pond|basin|reservoir|track)$"];
 way(around:250,${wide})[golf~"^(fairway|green|tee|bunker)$"];
 way(around:350,${wide})[man_made~"^(pier|breakwater|groyne)$"];
 way(around:70,${wide})[highway~"^(footway|cycleway|path)$"];
@@ -28,6 +36,21 @@ const WIDTHS = { motorway: 14, trunk: 13, primary: 12, secondary: 10, tertiary: 
 
 /** Ground that is drawn as a shape of its own. */
 const AREAS = { golf_course: 'course', park: 'park', garden: 'park', grass: 'park', pitch: 'pitch', playground: 'playground', beach: 'beach', sand: 'beach', parking: 'parking' };
+
+/** Ways that share end points become closed outlines, without the repeated last point. */
+function joinRings(ways) {
+  const same = (a, b) => a.lat === b.lat && a.lon === b.lon, left = ways.filter((w) => w.length > 1).map((w) => [...w]), rings = [];
+  while (left.length) {
+    const ring = left.pop();
+    for (let found = true; found && !same(ring[0], ring[ring.length - 1]);) {
+      const end = ring[ring.length - 1], k = left.findIndex((w) => same(w[0], end) || same(w[w.length - 1], end));
+      found = k >= 0;
+      if (found) { const w = left.splice(k, 1)[0]; ring.push(...(same(w[0], end) ? w : w.reverse()).slice(1)); }
+    }
+    if (ring.length > 3 && same(ring[0], ring[ring.length - 1])) rings.push(ring.slice(0, -1));
+  }
+  return rings;
+}
 
 export function parseOSM(json, project) {
   const out = { buildings: [], roads: [], water: [], woods: [], areas: [], lighthouses: [], paths: [], piers: [], barriers: [], trees: [], benches: [] };
@@ -44,6 +67,15 @@ export function parseOSM(json, project) {
       if (t.amenity === 'bench') out.benches.push({ ...project(w), direction: parseFloat(t.direction) });
       continue;
     }
+    if (w.type === 'relation') {
+      const rings = (role) => joinRings((w.members ?? []).filter((m) => m.type === 'way' && (m.role || 'outer') === role && m.geometry).map((m) => m.geometry.filter(Boolean)));
+      const holes = rings('inner').map((r) => r.map(project));
+      for (const r of rings('outer')) {
+        const pts = r.map(project), mine = holes.filter((h) => inside(pts, h[0].x, h[0].z));
+        if (t.leisure === 'track') { if (mine.length) out.areas.push({ kind: 'track', pts, holes: mine }); } else if (t.natural === 'water') out.water.push({ pts, holes: mine });
+      }
+      continue;
+    }
     if (w.type !== 'way') continue;
     const pts = geo.map(project);
     if (pts.length < 2) continue;
@@ -58,7 +90,8 @@ export function parseOSM(json, project) {
     } else if (/^(pier|breakwater|groyne)$/.test(t.man_made)) {
       out.piers.push({ kind: t.man_made === 'pier' ? 'pier' : 'rocks', pts: closed ? pts.slice(0, -1) : pts, closed, width: parseFloat(t.width) || (t.man_made === 'pier' ? 2 : 5) });
     } else if (AREAS[t.leisure] || AREAS[t.natural] || AREAS[t.amenity] || AREAS[t.landuse] || t.golf) {
-      if (closed) out.areas.push({ kind: t.golf ?? AREAS[t.leisure] ?? AREAS[t.natural] ?? AREAS[t.amenity] ?? AREAS[t.landuse], pts: pts.slice(0, -1) });
+      if (closed && t.leisure === 'pitch' && t.sport === 'american_football') out.areas.push({ kind: 'football', pts: pts.slice(0, -1) });
+      else if (closed) out.areas.push({ kind: t.golf ?? AREAS[t.leisure] ?? AREAS[t.natural] ?? AREAS[t.amenity] ?? AREAS[t.landuse], pts: pts.slice(0, -1) });
     } else if (t.natural === 'tree_row') {
       for (let i = 1, left = 0; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i], l = Math.hypot(b.x - a.x, b.z - a.z);

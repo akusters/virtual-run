@@ -1,9 +1,10 @@
 // First-person 3D world generated around a route.
 import * as THREE from 'three';
 import { LIGHTHOUSES } from './landmarks.js';
-import { makeLighthouse, makePlants, makeRunner, makeSky, makeTextures, makeWater, tuftModel } from './look.js';
+import { footballTexture, makeFondDuLac, makeLighthouse, makePlants, makeRunner, makeSky, makeTextures, makeWater, tuftModel } from './look.js';
 import { People } from './people.js';
 import { buildShore } from './shore.js';
+import { inside } from './osm.js';
 import { seatRoute } from './terrain.js';
 import { Traffic } from './traffic.js';
 
@@ -20,14 +21,6 @@ const hash = (a, b, s = 0) => {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
 
-function inside(pts, x, z) {
-  let c = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const a = pts[i], b = pts[j];
-    if (a.z > z !== b.z > z && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) c = !c;
-  }
-  return c;
-}
 
 /** Tightest rectangle around a footprint, tried along each of its walls. */
 function bestBox(pts) {
@@ -50,7 +43,7 @@ function bestBox(pts) {
 function bounded(shape) {
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const p of shape.pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
-  return { ...shape, x0, x1, z0, z1, hit: (x, z) => x >= x0 && x <= x1 && z >= z0 && z <= z1 && inside(shape.pts, x, z) };
+  return { ...shape, x0, x1, z0, z1, hit: (x, z) => x >= x0 && x <= x1 && z >= z0 && z <= z1 && inside(shape.pts, x, z) && !shape.holes?.some((h) => inside(h, x, z)) };
 }
 
 /** Finds whether a point is on or beside any path or road. */
@@ -123,6 +116,7 @@ class Ground {
     if (real) { // the road's own height beside the road, easing into the real land
       const t = Math.min(1, Math.max(0, (Math.sqrt(best) - 9) / 26)), k = t * t * (3 - 2 * t);
       v = (sum / w) * (1 - k) + real.land * k;
+      if (best > 100) for (const q of this.water ?? []) if (q.hit(x, z)) { v = Math.min(v, q.level - 1.2); break; } // elevation data shows a pond's surface, so dig its bed
       this.cache.set(key, v);
       return v;
     }
@@ -186,7 +180,7 @@ export class World {
     this.matShoulder = lay(0xb5a88f, 1, tex.gravel, 5); this.matRoad = lay(0xc4c3bd, 2, tex.asphalt, 15); this.matPath = lay(0xb4b4b2, 3, tex.asphalt, 15);
     this.matLine = lay(0xe9e6da, 4); this.matYellow = lay(0xd9a935, 4);
     this.matArea = { course: lay(0x8b9a5e, 1, tex.grass, 1.9), fairway: lay(0x6d9450, 2, tex.grass, 2), tee: lay(0x5f8a48, 3, tex.grass, 2.1), green: lay(0x74a75c, 3, tex.grass, 2.2), bunker: lay(0xe2d3a8, 4),
-      park: lay(0x93a660, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), beach: lay(0xe0d0a6, 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
+      park: lay(0x93a660, 1, tex.grass, 1.9), pitch: lay(0x7c9a55, 2, tex.grass, 2), playground: lay(0xb79a72, 2, tex.gravel, 5), track: lay(0xb9614a, 2), beach: lay(0xe0d0a6, 2, tex.gravel, 5), parking: lay(0xa9a9a6, 2, tex.asphalt, 15) };
     this.matSolid = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true }); this.matWalk = lay(0xb9b4a8, 1);
     const [tuft, tuftMat] = tuftModel(tex);
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
@@ -224,7 +218,7 @@ export class World {
     this.addDashes();
     this.addMarkers(unit);
     this.areas = []; this.lighthouses = [];
-    if (route.project) for (const l of LIGHTHOUSES) this.addLighthouse({ ...route.project(l), height: l.height });
+    if (route.project) for (const l of LIGHTHOUSES) this.addLighthouse({ ...route.project(l), height: l.height, style: l.style });
   }
 
   clear() {
@@ -249,11 +243,14 @@ export class World {
       for (let i = 0; i < r.n; i++) if (b.hit(r.x[i], r.z[i])) return false;
       return b.pts.every((p) => this.ground.distanceToRoute(p.x, p.z, 10) > 4);
     });
-    for (const w of this.map.water) w.level = Math.min(...w.pts.map((p) => this.ground.height(p.x, p.z))) - 0.25;
+    // The big lake or river already comes with the terrain, at its true level.
+    if (this.terrain?.hasWater) this.map.water = this.map.water.filter((w) => Math.max(w.x1 - w.x0, w.z1 - w.z0) < 2500 && w.pts.filter((p) => { const q = this.terrain.at(p.x, p.z); return q && q.shore === q.shore; }).length < w.pts.length / 2);
+    // Low on the bank rather than at its very lowest point, which may be the ditch it drains to.
+    for (const w of this.map.water) { const h = w.pts.map((p) => this.ground.height(p.x, p.z)).sort((a, b) => a - b); w.level = h[Math.floor(h.length * 0.2)] - 0.25; }
     this.ground.water = this.map.water; this.ground.cache.clear(); this.tuftAt = null;
     for (const w of this.map.water) this.addWater(w);
-    this.areas = map.areas.map(bounded);
-    for (const s of this.areas) this.addArea(s);
+    this.areas = map.areas.map((s) => bounded({ ...s, holes: null })); // nothing grows inside a running track either
+    for (const s of map.areas) this.addArea(s);
     for (const l of map.lighthouses) this.addLighthouse(l);
     // The tower stands in for its own footprint.
     this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => b.hit(l.x, l.z) && bestBox(b.pts).area < 160));
@@ -278,32 +275,35 @@ export class World {
     this.chunks.clear();
   }
 
-  addLighthouse({ x, z, height }) {
+  addLighthouse({ x, z, height, style }) {
     if (this.ground.distanceToRoute(x, z, 1500) >= 1500) return;
     // Map data gives a more exact spot for one that is already standing.
     let spot = this.lighthouses.find((l) => Math.hypot(l.x - x, l.z - z) < 200);
-    if (!spot) this.lighthouses.push(spot = { tower: makeLighthouse(height) });
+    if (!spot) this.lighthouses.push(spot = { tower: style === 'octagon' ? makeFondDuLac() : makeLighthouse(height) });
     spot.x = x; spot.z = z;
     spot.tower.position.set(x, this.ground.height(x, z), z); this.group.add(spot.tower);
     this.tracks.add([{ x, z }, { x: x + 0.1, z }], 7); // keeps plants off its base
   }
 
   /** Mown grass, sand and tarmac, cut to shape and draped over the land. */
-  addArea({ kind, pts }) {
-    const lift = { course: 0.02, fairway: 0.04, tee: 0.06, green: 0.06, bunker: 0.08, park: 0.01, pitch: 0.03, playground: 0.04, beach: 0.04, parking: 0.05 }[kind], g = this.ground, pos = [], uv = [];
+  addArea({ kind, pts, holes = [] }) {
+    if (kind === 'football') { this.addFootball(pts); return; }
+    const lift = { course: 0.02, fairway: 0.04, tee: 0.06, green: 0.06, bunker: 0.08, park: 0.01, pitch: 0.03, playground: 0.04, track: 0.05, beach: 0.04, parking: 0.05 }[kind], g = this.ground, pos = [], uv = [];
     const drape = (a, b, c, seen = false) => {
       const d = [[a, b, c], [b, c, a], [c, a, b]].map((t) => [Math.hypot(t[0].x - t[1].x, t[0].z - t[1].z), t]).sort((p, q) => q[0] - p[0])[0];
       if (d[0] < 90 && !seen) { seen = true; if (g.distanceToRoute((a.x + b.x + c.x) / 3, (a.z + b.z + c.z) / 3, 400) >= 400) return; } // big parks reach far out of sight
       if (d[0] > 6) { const [p, q, r] = d[1], m = { x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 }; drape(p, m, r, seen); drape(m, q, r, seen); return; }
       for (const p of (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x) > 0 ? [a, c, b] : [a, b, c]) { pos.push(p.x, g.height(p.x, p.z) + lift, p.z); uv.push(p.x / 2.4, p.z / 2.4); }
     };
-    for (const t of THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p.x, p.z)), [])) drape(...t.map((i) => pts[i]));
+    const flat = (l) => l.map((p) => new THREE.Vector2(p.x, p.z)), all = [pts, ...holes].flat();
+    for (const t of THREE.ShapeUtils.triangulateShape(flat(pts), holes.map(flat))) drape(...t.map((i) => all[i]));
     if (!pos.length) return;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     const mesh = new THREE.Mesh(geo, this.matArea[kind]); mesh.receiveShadow = true; this.group.add(mesh);
+    if (kind === 'track') this.addLanes(pts, holes[0]);
     if (kind !== 'green') return;
     const x = pts.reduce((a, p) => a + p.x, 0) / pts.length, z = pts.reduce((a, p) => a + p.z, 0) / pts.length, y = g.height(x, z);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.4, 6), this.matLine); pole.position.set(x, y + 1.2, z);
@@ -311,9 +311,35 @@ export class World {
     pole.castShadow = flag.castShadow = true; this.group.add(pole, flag);
   }
 
-  addWater({ pts, level }) {
+  /** White lines around a running track, spaced like real lanes. */
+  addLanes(pts, hole) {
+    const turn = Math.sign(pts.reduce((a, p, i) => { const q = pts[(i + 1) % pts.length]; return a + p.x * q.z - q.x * p.z; }, 0));
+    const reach = Math.min(...hole.map((h) => Math.min(...pts.map((p, i) => { const q = pts[(i + 1) % pts.length], l = (q.x - p.x) ** 2 + (q.z - p.z) ** 2 || 1, t = Math.min(1, Math.max(0, ((h.x - p.x) * (q.x - p.x) + (h.z - p.z) * (q.z - p.z)) / l)); return Math.hypot(h.x - p.x - t * (q.x - p.x), h.z - p.z - t * (q.z - p.z)); }))));
+    const lanes = []; for (let o = 0.1; o < Math.min(reach, 12); o += 1.22) lanes.push({ pts: [...pts, pts[0]], width: 0.07, shift: o * turn });
+    this.addRibbon(lanes, this.matLine, 0.09);
+  }
+
+  /** A marked football field, 120 by 53 1/3 yards, squared up on its mapped outline. */
+  addFootball(pts) {
+    const box = bestBox(pts), g = this.ground, L = 109.73, W = 48.77, f = { x: box.cx, z: box.cz, ux: box.ux, uz: box.uz }, pos = [], uv = [], idx = [], nu = 64, nv = 28;
+    if (g.distanceToRoute(f.x, f.z, 500) >= 500) return;
+    const at = (a, b) => [f.x + f.ux * a - f.uz * b, f.z + f.uz * a + f.ux * b];
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const [x, z] = at((i / nu - 0.5) * L, (j / nv - 0.5) * W); pos.push(x, g.height(x, z) + 0.07, z); uv.push(i / nu, j / nv); }
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const k = i * (nv + 1) + j; idx.push(k, k + 1, k + nv + 1, k + 1, k + nv + 2, k + nv + 1); }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3)); geo.setIndex(idx);
+    const mesh = new THREE.Mesh(geo, this.matField ??= new THREE.MeshLambertMaterial({ map: footballTexture(), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 })); mesh.receiveShadow = true; this.group.add(mesh);
+    const yellow = this.matPost ??= new THREE.MeshLambertMaterial({ color: 0xf0c52e });
+    for (const s of [-1, 1]) { // posts stand on the end lines: 10 ft bar, 23 ft 4 in between uprights
+      const [x, z] = at((s * L) / 2, 0), post = new THREE.Group(), add = (r, h, px, py, pz, flat) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 8), yellow); m.position.set(px, py, pz); if (flat) m.rotation.x = Math.PI / 2; m.castShadow = true; post.add(m); };
+      add(0.09, 3.05, 0, 1.52, 0); add(0.07, 7.11, 0, 3.05, 0, true); add(0.05, 6.1, 0, 6.1, 3.55); add(0.05, 6.1, 0, 6.1, -3.55);
+      post.position.set(x, g.height(x, z), z); post.rotation.y = Math.atan2(-f.uz, f.ux); this.group.add(post);
+    }
+  }
+
+  addWater({ pts, level, holes = [] }) {
     const flat = pts.map((p) => new THREE.Vector2(p.x, p.z)), pos = [];
-    for (const t of THREE.ShapeUtils.triangulateShape(flat, [])) for (const i of t) pos.push(flat[i].x, level, flat[i].y);
+    const inner = holes.map((h) => h.map((p) => new THREE.Vector2(p.x, p.z))), all = [flat, ...inner].flat();
+    for (const t of THREE.ShapeUtils.triangulateShape(flat, inner)) for (const i of t) pos.push(all[i].x, level, all[i].y);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));

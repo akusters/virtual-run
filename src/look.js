@@ -312,6 +312,51 @@ export function makeLighthouse(height) {
   return g;
 }
 
+/** The Fond du Lac Lighthouse: eight sides, 40 ft, flagstone for the first 10 ft, timber above, a deck and a red light. */
+export function makeFondDuLac() {
+  const g = new THREE.Group(), mat = (color, map) => new THREE.MeshLambertMaterial({ color, map: map ?? null, flatShading: true });
+  const stone = document.createElement('canvas'); stone.width = 512; stone.height = 128;
+  const c = stone.getContext('2d'), r = rng(7); c.fillStyle = '#6d675d'; c.fillRect(0, 0, 512, 128);
+  for (let y = 0; y < 128; y += 14) for (let x = -20 * r(); x < 512;) { const w = 18 + r() * 30, v = 120 + r() * 70; c.fillStyle = `rgb(${v + 12},${v},${v - 18})`; c.fillRect(x + 1, y + 1, w - 2, 12); x += w; }
+  const map = new THREE.CanvasTexture(stone); map.colorSpace = THREE.SRGBColorSpace;
+  const white = mat(0xf1efe8), dark = mat(0x2b3033), glass = mat(0x5e7681), wood = mat(0x4a3a2c);
+  const add = (geo, m, y, x = 0, z = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; g.add(o); return o; };
+  const eight = (top, low, h) => new THREE.CylinderGeometry(top, low, h, 8).rotateY(Math.PI / 8), R = Math.cos(Math.PI / 8);
+  add(eight(2.75, 3.1, 4), mat(0xffffff, map), 1.05);
+  add(eight(2.9, 2.9, 0.18), white, 3.1);
+  add(eight(1.75, 2.6, 5.4), white, 5.85);
+  for (let i = 0; i < 9; i++) { const y = 3.6 + i * 0.56, q = 2.62 - (0.85 * (y - 3.15)) / 5.4; add(eight(q, q + 0.02, 0.03), mat(0xd5d2c8), y); }
+  add(eight(2.45, 1.9, 0.35), white, 8.6);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8, b = a + Math.PI / 4, m = a + Math.PI / 8, l = 2 * 2.35 * Math.sin(Math.PI / 8);
+    add(new THREE.BoxGeometry(0.1, 1.05, 0.1), white, 9.28, Math.sin(a) * 2.35, Math.cos(a) * 2.35);
+    for (const y of [9.1, 9.42, 9.78]) add(new THREE.BoxGeometry(l, 0.06, 0.06), white, y, ((Math.sin(a) + Math.sin(b)) / 2) * 2.35, ((Math.cos(a) + Math.cos(b)) / 2) * 2.35).rotation.y = m;
+    add(new THREE.BoxGeometry(0.12, 1.7, 0.12), white, 9.6, Math.sin(a) * 1.4, Math.cos(a) * 1.4);
+    if (i % 2 === 0) { const y = 6.2, q = (2.6 - (0.85 * (y - 3.15)) / 5.4) * R; add(new THREE.BoxGeometry(0.7, 1.1, 0.14), glass, y, Math.sin(m) * q, Math.cos(m) * q).rotation.y = m; }
+  }
+  add(eight(1.32, 1.32, 1.7), glass, 9.6);
+  add(new THREE.ConeGeometry(1.85, 1.25, 8).rotateY(Math.PI / 8), dark, 11.05);
+  add(new THREE.CylinderGeometry(0.2, 0.2, 0.25, 8), dark, 11.72);
+  add(new THREE.SphereGeometry(0.24, 12, 8), new THREE.MeshBasicMaterial({ color: 0xe2261c }), 12);
+  add(new THREE.BoxGeometry(1.1, 2.1, 0.2), wood, 1.05, 0, 3 * R);
+  return g;
+}
+
+/** A football field seen from above, goal line to goal line plus end zones. No school lettering is known, so none is drawn. */
+export function footballTexture() {
+  const canvas = document.createElement('canvas'), Y = 17, W = 53.33 * Y; canvas.width = 120 * Y; canvas.height = Math.round(W);
+  const c = canvas.getContext('2d'), line = (x, y, w, h) => c.fillRect(x, y, w, h);
+  for (let i = 0; i < 24; i++) { c.fillStyle = i < 2 || i > 21 ? '#3f6a34' : i % 2 ? '#5d8a42' : '#547f3b'; line(i * 5 * Y, 0, 5 * Y + 1, W); }
+  c.fillStyle = 'rgba(248,248,240,.92)';
+  line(0, 0, 120 * Y, 5); line(0, W - 5, 120 * Y, 5); line(0, 0, 5, W); line(120 * Y - 5, 0, 5, W);
+  for (let y = 10; y <= 110; y += 5) line(y * Y - 2, 0, y % 100 === 10 ? 5 : 3.5, W);
+  for (let y = 11; y < 110; y++) for (const h of [0.6, 17.4, 35.3, 52]) line(y * Y - 1, h * Y, 2.5, 0.75 * Y);
+  c.font = `bold ${2.1 * Y}px sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (let y = 20; y <= 100; y += 10) for (const up of [0, 1]) { c.save(); c.translate(y * Y, up ? 8 * Y : W - 8 * Y); if (up) c.rotate(Math.PI); c.fillText(String(50 - Math.abs(60 - y)).split('').join(' '), 0, 0); c.restore(); }
+  const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
+  return map;
+}
+
 /** Rippling water that mirrors the sky and fades into the same haze as the land. */
 export function makeWater(sun, haze) {
   return new THREE.ShaderMaterial({
