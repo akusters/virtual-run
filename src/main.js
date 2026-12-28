@@ -65,7 +65,7 @@ function raceLength(p) {
 function pickRace(i) {
   try {
     setRoute(raceRoute(races[i]));
-    $('routeNote').textContent = `You race your own ${clock(route.ghost?.total ?? 0)}, shown as an orange runner. Loading real buildings sends the course to OpenStreetMap’s public server.`;
+    $('routeNote').textContent = `You race your own ${clock(route.ghost?.total ?? 0)}, shown as the runner in white. Loading real buildings sends the course to OpenStreetMap’s public server.`;
     markRace(i);
   } catch (err) { $('routeNote').textContent = err.message; }
 }

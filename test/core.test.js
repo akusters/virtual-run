@@ -49,6 +49,18 @@ describe('routes', () => {
   });
 });
 
+describe('out and back', () => {
+  it('puts both directions on one road without changing the distance', () => {
+    const raw = [];
+    for (let i = 0; i <= 200; i++) raw.push({ x: i * 5, z: 0, y: 10 });
+    for (let i = 200; i >= 0; i--) raw.push({ x: i * 5, z: 6, y: 10 });
+    const r = buildLocal('ob', raw);
+    expect(r.length).toBeCloseTo(2006, 0);
+    expect(Math.abs(r.at(500).z - r.at(1500).z)).toBeLessThan(0.5);
+    expect(r.repeat[Math.round(1500 / r.step)]).toBe(1); expect(r.repeat[Math.round(500 / r.step)]).toBe(0);
+  });
+});
+
 describe('race ghosts', () => {
   // Due north at 4 m/s for 1000 m, with a 30 s stop at halfway.
   const deg = 1 / 111194.93, points = [];

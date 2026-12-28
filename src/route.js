@@ -69,6 +69,34 @@ function smooth(a, radius, closed) {
   return out;
 }
 
+/**
+ * GPS puts the way out and the way back a few metres apart. Pull later passes onto the
+ * first one so they share a single road. Returns 1 for every sample on a repeated stretch.
+ */
+function mergeRepeats(x, z, n) {
+  const C = 14, cells = new Map(), key = (i, j) => i * 1000003 + j, repeat = new Uint8Array(n);
+  const ox = new Float64Array(n), oz = new Float64Array(n), px = Float64Array.from(x), pz = Float64Array.from(z);
+  const dir = (i) => { const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2), u = px[b] - px[a], v = pz[b] - pz[a], l = Math.hypot(u, v) || 1; return [u / l, v / l]; };
+  const LAG = 16; // samples: ignore the stretch just behind
+  for (let i = 0; i < n; i++) {
+    const k = i - LAG;
+    if (k >= 0 && !repeat[k]) { const q = key(Math.floor(px[k] / C), Math.floor(pz[k] / C)); if (!cells.has(q)) cells.set(q, []); cells.get(q).push(k); }
+    const cx = Math.floor(px[i] / C), cz = Math.floor(pz[i] / C), [u, v] = dir(i);
+    let best = 12 * 12, hit = -1;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const j of cells.get(key(cx + a, cz + b)) ?? []) {
+      const d = (px[j] - px[i]) ** 2 + (pz[j] - pz[i]) ** 2;
+      if (d < best) { const [s, t] = dir(j); if (Math.abs(s * u + t * v) > 0.8) { best = d; hit = j; } }
+    }
+    if (hit < 0) continue;
+    // Shift sideways only; moving along the path would change the pace of the camera.
+    const [s, t] = dir(hit), side = (px[hit] - px[i]) * -t + (pz[hit] - pz[i]) * s;
+    ox[i] = -t * side; oz[i] = s * side; repeat[i] = 1;
+  }
+  const sx = smooth(ox, 5, false), sz = smooth(oz, 5, false);
+  for (let i = 0; i < n; i++) { x[i] += sx[i]; z[i] += sz[i]; }
+  return repeat;
+}
+
 export function buildLocal(name, raw) {
   // Drop repeated points, then fill missing elevations from the previous known one.
   const hasElevation = raw.some((p) => Number.isFinite(p.y));
@@ -104,6 +132,8 @@ export function buildLocal(name, raw) {
   // GPS jitter is a few metres sideways, but tens of metres long in elevation.
   const x = smooth(X, 5, closed), z = smooth(Z, 5, closed), y = smooth(Y, 12, closed);
 
+  const repeat = mergeRepeats(x, z, n);
+
   let gain = 0;
   for (let i = 1; i < n; i++) gain += Math.max(0, y[i] - y[i - 1]);
 
@@ -131,7 +161,7 @@ export function buildLocal(name, raw) {
   };
   return {
     ghost: ghost || null,
-    name, length, n, step, x, y, z, closed, gain, hasElevation,
+    name, length, n, step, x, y, z, closed, repeat, gain, hasElevation,
     at: (d) => ({ x: lookup(x, d), y: lookup(y, d), z: lookup(z, d) }),
     // Average percent grade over the stretch starting at d.
     grade(d, span = 40) {
