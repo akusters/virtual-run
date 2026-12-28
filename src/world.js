@@ -2,7 +2,9 @@
 import * as THREE from 'three';
 import { LIGHTHOUSES } from './landmarks.js';
 import { makeLighthouse, makePlants, makeRunner, makeSky, makeTextures, makeWater, tuftModel } from './look.js';
+import { People } from './people.js';
 import { seatRoute } from './terrain.js';
+import { Traffic } from './traffic.js';
 
 const CELL = 10, CHUNK = 16, SIZE = CELL * CHUNK, VIEW = 720; // metres
 const REACH = 250, HASH = 50;
@@ -186,6 +188,7 @@ export class World {
     this.tufts = new THREE.InstancedMesh(tuft, tuftMat, 5200); this.tufts.frustumCulled = false; this.tufts.receiveShadow = true;
     this.scene.add(this.tufts);
     this.ghost = makeRunner(); this.scene.add(this.ghost);
+    this.people = new People(this.scene); this.company = true;
     this.stride = 0; this.motion = true;
     this.fixedQuality = new URLSearchParams(location.search).has('full'); // ?full never lowers the detail
   }
@@ -197,6 +200,7 @@ export class World {
 
   load(route, unit, terrain = null) {
     this.clear();
+    this.traffic = new Traffic(route.length, Date.now());
     this.route = route; this.ground = new Ground(route, terrain); this.terrain = terrain;
     this.chunks = new Map(); this.look = null; this.tuftAt = null;
     this.group = new THREE.Group(); this.scene.add(this.group);
@@ -502,7 +506,7 @@ export class World {
     this.slow = (this.slow ?? 0) * 0.98 + dt * 0.02; this.frames = (this.frames ?? 0) + 1;
     if (this.frames < 150 || this.slow < 1 / 34) return;
     this.frames = 0; this.slow = 0;
-    if (this.ratio > 1) { this.ratio = Math.max(1, this.ratio - 0.35); this.renderer.setPixelRatio(this.ratio); } else this.sun.castShadow = false;
+    if (this.ratio > 1) { this.ratio = Math.max(1, this.ratio - 0.35); this.renderer.setPixelRatio(this.ratio); } else if (this.sun.castShadow) this.sun.castShadow = false; else this.fewer = true;
   }
 
   /** Add missing chunks nearest-first, within a time budget so frames stay smooth. */
@@ -570,12 +574,21 @@ export class World {
   /** The course line and pin belong to the flyover; blades and close shadows to the run. */
   flying(on) {
     if (this.guide) this.guide.visible = this.pin.visible = on;
-    this.tufts.visible = !on; this.sun.shadow.intensity = on ? 0 : 1;
+    this.tufts.visible = !on; if (on) this.people.all.visible = false; this.sun.shadow.intensity = on ? 0 : 1;
     if (!on) { this.fly = this.flyY = null; this.look = null; this.pitch = undefined; this.tuftAt = null; }
+  }
+
+  /** A spot on the course: distance along it, and metres left of the centre line. */
+  spot(d, left) {
+    const r = this.route, k = Math.max(0.5, Math.min(r.length - 0.5, d)), q = r.at(k + 0.5), p = r.at(k - 0.5), a = Math.atan2(q.x - p.x, q.z - p.z);
+    const x = (p.x + q.x) / 2 + Math.cos(a) * left, z = (p.z + q.z) / 2 - Math.sin(a) * left;
+    return { x, z, a, y: this.ground.height(x, z) + (Math.abs(left) < 2.8 ? 0.14 : Math.abs(left) < 3.3 ? 0.07 : 0) };
   }
 
   render(d, speed, cadence, dt, budgetMs = 6) {
     if (!this.route) return;
+    this.people.all.visible = this.company;
+    if (this.company) { this.traffic.step(Math.min(dt, 0.25), d, speed); this.people.draw(this.traffic.groups, (a, b) => this.spot(a, b), this.fewer); }
     const r = this.route, p = r.at(d);
     this.stream(p.x, p.z, budgetMs);
     // Look down the path, turning gradually so bends feel like bends and not snaps.

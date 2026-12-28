@@ -205,6 +205,8 @@ $('metric').onchange = (e) => {
 $('steady').checked = store.get('steady', matchMedia('(prefers-reduced-motion: reduce)').matches);
 $('steady').onchange = (e) => { store.set('steady', e.target.checked); world.motion = !e.target.checked; };
 world.motion = !$('steady').checked;
+$('company').checked = world.company = store.get('company', true);
+$('company').onchange = (e) => { store.set('company', e.target.checked); world.company = e.target.checked; };
 
 /* ---------- running ---------- */
 

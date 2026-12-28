@@ -1,4 +1,5 @@
 import { findWater, seatRoute } from '../src/terrain.js';
+import { Traffic } from '../src/traffic.js';
 import { describe, expect, it } from 'vitest';
 import { parseHR, parseRSC, parseTreadmill, reasonOf } from '../src/sensors.js';
 import { buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
@@ -149,5 +150,24 @@ describe('landmarks and golf', () => {
 describe('connection errors', () => {
   it('explains errors whatever shape the browser sends', () => {
     expect([new Error('a'), 'b', 3, { localizedDescription: 'c' }, { error: 'd' }, { code: 7 }, undefined, null, {}].map(reasonOf)).toEqual(['a', 'b', '3', 'c', 'd', '{"code":7}', '', '', '']);
+  });
+});
+
+describe('other people', () => {
+  it('fills both directions with everyone, and nobody walks through anybody', () => {
+    const t = new Traffic(16000, 3), seen = { 1: new Set(), '-1': new Set() }, looks = { female: new Set(), age: new Set(), skin: new Set() };
+    let hits = 0, active = 0, steps = 0;
+    for (let s = 0, me = 0; me < 15500; s += 0.1, me += 0.3) {
+      t.step(0.1, me, 3); steps++;
+      const on = t.groups.filter((g) => !g.off); active += on.length;
+      for (const g of on) {
+        seen[g.dir].add(g.type); for (const p of g.people) for (const k in looks) looks[k].add(p[k]);
+        expect(g.lane).toBeGreaterThan(0.8);
+        for (const o of on) { const ahead = (o.d - g.d) * g.dir; if (o !== g && t.clash(g, o) && ahead >= 0 && ahead < o.long) hits++; }
+      }
+    }
+    for (const dir of [1, -1]) for (const type of ['runner', 'runners', 'dogwalk', 'dogrun', 'couple', 'olderCouple', 'cyclist', 'cyclists', 'family', 'walker', 'team']) expect(seen[dir]).toContain(type);
+    expect(looks.female.size).toBe(2); expect(looks.age.size).toBe(4); expect(looks.skin.size).toBeGreaterThan(6);
+    expect(active / steps).toBeGreaterThan(8); expect(hits).toBe(0);
   });
 });
