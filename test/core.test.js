@@ -4,6 +4,7 @@ import { Traffic } from '../src/traffic.js';
 import { describe, expect, it } from 'vitest';
 import { BEACHES, BRIDGES, DOCKS, RIVERS, SIGNS } from '../src/places.js';
 import { LANDMARKS } from '../src/landmarks.js';
+import { OVERPASSES, SIGHTS } from '../src/sights.js';
 import { Ground } from '../src/world.js';
 import { parseHR, parseRSC, parseTreadmill, reasonOf } from '../src/sensors.js';
 import { nearRoute, readDirectory, readTile, tileId } from '../src/footprints.js';
@@ -244,7 +245,7 @@ describe('race day', () => {
   });
 
   it('picks the season from the date', () => {
-    expect(['2020-12-12', '2020-02-15', '2020-05-09', '2020-07-04', '2017-10-22', '2020-11-26', ''].map(seasonOf)).toEqual(['snow', 'snow', 'spring', 'summer', 'autumn', 'bare', 'summer']);
+    expect(['2020-12-12', '2020-02-15', '2020-05-09', '2020-07-04', '2020-10-24', '2020-11-26', ''].map(seasonOf)).toEqual(['snow', 'snow', 'spring', 'summer', 'autumn', 'bare', 'summer']);
   });
 
   it('puts the sun where it should be', () => {
@@ -269,6 +270,10 @@ describe('built-in places', () => {
     const all = [...RIVERS, ...BEACHES].flatMap((p) => p.pts).concat(DOCKS.flat(), SIGNS, LANDMARKS, BRIDGES.flatMap((b) => [b.from, b.to]));
     for (const p of all) { expect(p.lat).toBeGreaterThan(41); expect(p.lat).toBeLessThan(46); expect(p.lon).toBeGreaterThan(-91); expect(p.lon).toBeLessThan(-86); }
   });
+  it('builds the newer landmarks without broken corners', () => {
+    for (const l of SIGHTS) { let n = 0; l.make().traverse((o) => { if (!o.isMesh) return; const p = o.geometry.attributes.position.array; n += p.length; expect(p.every(Number.isFinite), l.name).toBe(true); }); expect(n, l.name).toBeGreaterThan(100); }
+  });
+  it('knows how each bridge over a course is built', () => { for (const b of OVERPASSES) { expect(['road', 'foot', 'rail', 'glass', 'viaduct']).toContain(b.style); expect(b.wide).toBeGreaterThan(3); } });
   it('measures along and off a bridge', () => {
     const b = { x0: 0, z0: 0, x1: 0, z1: 80 }, [s, o, l] = Ground.onDeck(b, 5, 20);
     expect([s, Math.abs(o), l]).toEqual([20, 5, 80]);

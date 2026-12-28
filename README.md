@@ -49,6 +49,7 @@ Each point is latitude, longitude, elevation in metres, and seconds since the st
 - `src/people.js`, `src/bodies.js`: poses, and the bodies they move
 - `src/landmarks.js`: landmarks drawn on any course that passes them
 - `src/places.js`: water, beaches, docks, a bridge and signs built in, so they show even when the map server is down
+- `src/sights.js`: more landmarks, and the bridges the courses run under
 - `src/sound.js`: footsteps, crowd, wind, water and birds, all synthesized
 - `tools/people.py`: builds the files in `src/assets/`
 - `src/main.js`: screens and controls
@@ -73,4 +74,6 @@ Start times, aid stations and crowds follow what each race publishes: [Strider H
 
 ## Landmarks
 
-Positions and outlines come from OpenStreetMap. Shapes follow public descriptions and photographs where there are any: [American Family Field](https://en.wikipedia.org/wiki/American_Family_Field), the [Main Street Bridge](https://en.wikipedia.org/wiki/Main_Street_Bridge_(Racine,_Wisconsin)), [Racine Zoo](https://en.wikipedia.org/wiki/Racine_Zoo), [The Prairie School](https://en.wikipedia.org/wiki/The_Prairie_School_(Wind_Point,_Wisconsin)) and [Eagle Tower](https://dnr.wisconsin.gov/topic/parks/peninsula/tower). Heights and colours of Racine's Festival Hall and the zoo's Vanishing Kingdom are guesses, and so are all the roadside signs.
+Positions and outlines come from OpenStreetMap. Shapes follow public descriptions and photographs where there are any: [American Family Field](https://en.wikipedia.org/wiki/American_Family_Field), the [Main Street Bridge](https://en.wikipedia.org/wiki/Main_Street_Bridge_(Racine,_Wisconsin)), [Racine Zoo](https://en.wikipedia.org/wiki/Racine_Zoo), [The Prairie School](https://en.wikipedia.org/wiki/The_Prairie_School_(Wind_Point,_Wisconsin)) and [Eagle Tower](https://dnr.wisconsin.gov/topic/parks/peninsula/tower). Also drawn: the [Shorewood TV tower](https://en.wikipedia.org/wiki/WITI_TV_Tower), downtown Milwaukee from OpenStreetMap's 3D building shapes, the [Hoan Bridge](https://en.wikipedia.org/wiki/Hoan_Bridge), the [Mitchell Park Domes](https://en.wikipedia.org/wiki/Mitchell_Park_Horticultural_Conservatory), [Soo Line 2714](https://www.hmdb.org/m.asp?m=77548), the [Racine Harbor Lighthouse](https://en.wikipedia.org/wiki/Racine_Harbor_Lighthouse_and_Life_Saving_Station), Warner Park's ballpark, the State Capitol, Oak Creek's power plant, and the bridges that cross over each course. Church spires, water towers, the power plant's size, the ballpark's stands and the Hoan Bridge's colour are approximate.
+
+Heights and colours of Racine's Festival Hall and the zoo's Vanishing Kingdom are guesses, and so are all the roadside signs.

@@ -1,9 +1,10 @@
 // Landmarks drawn on any route that passes them, without loading map data. Positions and outlines: OpenStreetMap.
 import * as THREE from 'three';
+import { SIGHTS } from './sights.js';
 import { bake, makeFondDuLac, makeLighthouse } from './look.js';
 
-const mat = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extra });
-const builder = (g) => (geo, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = true; g.add(o); return o; };
+export const mat = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extra });
+export const builder = (g) => (geo, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = true; g.add(o); return o; };
 
 /** Eagle Bluff: a 43 ft square tower of cream brick set cornerwise against the keeper's house. */
 function eagleBluff() {
@@ -163,10 +164,11 @@ export const LANDMARKS = [
   { name: 'Vanishing Kingdom, Racine Zoo', lat: 42.749314, lon: -87.783965, height: 11, within: 300, make: () => merged(kingdom(), 3000), keepOff: 26, base: KINGDOM },
   { name: 'The Prairie School, Wind Point', lat: 42.774118, lon: -87.775728, height: 8, within: 330, make: () => merged(prairieSchool(), 3000), keepOff: 88, base: SCHOOL },
   { name: 'Eagle Tower, Peninsula State Park', lat: 45.162806, lon: -87.197988, height: 19, within: 700, make: () => merged(eagleTower(), 3000), keepOff: 12 },
+  ...SIGHTS,
 ];
 
-/** One mesh for a whole model. `seen`: how far off it still stands out, where the haze has long hidden the land. */
-function merged(group, seen) {
+/** One mesh for a whole model. `floors`: metres between rows of windows. `seen`: how far off it still stands out, where the haze has long hidden the land. */
+export function merged(group, seen, floors) {
   group.updateMatrixWorld(true); const flat = new THREE.Group(), list = []; group.traverse((o) => { if (o.isMesh) list.push(o); });
   for (const o of list) { const geo = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry); geo.deleteAttribute('uv'); const m = new THREE.Mesh(geo, o.material); o.matrixWorld.decompose(m.position, m.quaternion, m.scale); flat.add(m); }
   bake(flat); for (const m of flat.children) m.receiveShadow = true;
@@ -174,9 +176,9 @@ function merged(group, seen) {
     m.material.onBeforeCompile = (s) => {
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying float vUp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUp = position.y;');
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUp;')
-        .replace('#include <fog_fragment>', `float air = 1.0 - exp(-vFogDepth / ${seen.toFixed(1)}); gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, mix(min(1.0, smoothstep(fogNear, fogFar, vFogDepth)), air, smoothstep(-2.0, 12.0, vUp)));`);
+        .replace('#include <fog_fragment>', `${floors ? `float row = vUp / ${floors.toFixed(2)}, blur = fwidth(row); gl_FragColor.rgb *= mix(0.72 + 0.28 * smoothstep(0.4, 0.4 + blur + 0.02, abs(fract(row) - 0.5) * 2.0), 0.86, min(1.0, blur * 1.6));` : ''} float air = 1.0 - exp(-vFogDepth / ${seen.toFixed(1)}); gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, mix(min(1.0, smoothstep(fogNear, fogFar, vFogDepth)), air, smoothstep(-2.0, 12.0, vUp)));`);
     };
-    m.material.customProgramCacheKey = () => `landmark${seen}`;
+    m.material.customProgramCacheKey = () => `landmark${seen}${floors ?? ''}`;
   }
   return flat;
 }

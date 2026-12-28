@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LANDMARKS } from './landmarks.js';
+import { OVERPASSES } from './sights.js';
 import { BEACHES, BRIDGES, DOCKS, RIVERS, SIGNS } from './places.js';
 import { footballTexture, makeLighthouse, makePlants, makeSky, makeTag, makeTextures, makeWater, tuftModel } from './look.js';
 import { People } from './people.js';
@@ -266,8 +267,9 @@ export class World {
     this.addDashes();
     this.addMarkers();
     this.areas = []; this.grounds = []; this.lighthouses = []; this.aside = 0; this.tilt = 0;
-    this.sights = route.project ? [...LANDMARKS.map((l) => ({ name: l.name.split(',')[0], within: l.within ?? Math.max(120, l.height * 7), pts: [route.project(l)] })), ...BRIDGES.map((b) => ({ name: b.name.split(',')[0], within: 70, pts: [route.project({ lat: (b.from.lat + b.to.lat) / 2, lon: (b.from.lon + b.to.lon) / 2 })] })), ...BEACHES.map((b) => ({ name: b.name.split(',')[0], within: 110, pts: b.pts.map(route.project) }))] : [];
-    if (route.project) for (const l of LANDMARKS) this.addLighthouse({ ...route.project(l), height: l.height, make: l.make, keepOff: l.keepOff, base: l.base, lots: l.lots, open: l.open });
+    this.sights = route.project ? [...LANDMARKS.filter((l) => !l.quiet).map((l) => ({ name: l.name.split(',')[0], within: l.within ?? Math.max(120, l.height * 7), pts: [route.project(l)] })), ...BRIDGES.map((b) => ({ name: b.name.split(',')[0], within: 70, pts: [route.project({ lat: (b.from.lat + b.to.lat) / 2, lon: (b.from.lon + b.to.lon) / 2 })] })), ...BEACHES.map((b) => ({ name: b.name.split(',')[0], within: 110, pts: b.pts.map(route.project) }))] : [];
+    if (route.project) for (const l of LANDMARKS) this.addLighthouse({ ...route.project(l), height: l.height, make: l.make, keepOff: l.keepOff, base: l.base, lots: l.lots, open: l.open, reach: l.reach, covers: l.covers });
+    if (route.project) this.addOverpasses(route);
     this.addPlaces(route);
     this.setRaceDay(this.racing);
   }
@@ -326,6 +328,41 @@ export class World {
     }
     for (const k of [-1, 1]) for (const s of [2, l * 0.5, l - 2]) { bar(black, s, k * (H - 0.6), 0.12, 6, 0.12, 3); bar(black, s, k * (H - 0.6), 0.9, 0.08, 0.08, 5.9); for (const q of [-0.4, 0.4]) put(white, new THREE.SphereGeometry(0.17, 8, 6).translate(...at(s + q * 0.02, k * (H - 0.6) + q, 5.7))); }
     for (const [m, list] of set) { const mesh = new THREE.Mesh(mergeGeometries(list), m); mesh.castShadow = m !== shade; mesh.receiveShadow = true; mesh.userData.own = true; this.group.add(mesh); }
+  }
+
+  /** Bridges the course runs under. */
+  addOverpasses(route) {
+    const g = this.ground, set = new Map(), M = this.matOver ??= Object.fromEntries(Object.entries({ stone: 0xbdb8ac, road: 0x4b4d50, steel: 0x59646a, rust: 0x5a4a42, pane: 0x8fb0bd, white: 0xe6e4dc }).map(([k, c]) => [k, new THREE.MeshLambertMaterial({ color: c })])), bank = this.matArea.park;
+    const put = (m, geo) => { if (!set.has(m)) set.set(m, []); set.get(m).push(geo.index ? geo.toNonIndexed() : geo); };
+    for (const b of OVERPASSES) {
+      const A = route.project(b.from), B = route.project(b.to), mx = (A.x + B.x) / 2, mz = (A.z + B.z) / 2; let L = Math.hypot(B.x - A.x, B.z - A.z); if (g.distanceToRoute(mx, mz, 520) >= L / 2 + 30) continue;
+      const ux = (B.x - A.x) / L, uz = (B.z - A.z) / L, turn = Math.atan2(ux, uz), high = b.style === 'viaduct', at = (s, o = 0) => [mx + ux * s + uz * o, mz + uz * s - ux * o], under = [];
+      for (let s = -L / 2; s <= L / 2; s += 2) { const [x, z] = at(s); if (g.distanceToRoute(x, z, 8) < 5) under.push({ s, y: g.height(x, z) }); } if (!under.length) continue;
+      let s0 = -L / 2, s1 = L / 2; // abutments never stand on the course
+      if (!high) { for (let i = 0; i < 14 && under[0].s - s0 < 6; i++) s0 -= 1; for (let i = 0; i < 14 && s1 - under.at(-1).s < 6; i++) s1 += 1; }
+      const clear = Math.max(...under.map((u) => u.y)) + (b.style === 'glass' ? 5.6 : 5), y0 = Math.max(clear, g.height(...at(s0)) + (high ? 1 : 0)), y1 = Math.max(clear, g.height(...at(s1)) + (high ? 1 : 0)), y = high ? Math.max(y0, y1, clear + 6) : Math.max(y0, y1), W = b.wide, thick = b.style === 'foot' ? 0.5 : 1.2;
+      const bar = (m, w, h, d, s, o, up) => { const [x, z] = at(s, o); put(m, new THREE.BoxGeometry(w, h, d).rotateY(turn).translate(x, up + h / 2, z)); }, mid = (s0 + s1) / 2, long = s1 - s0;
+      if (b.style === 'glass') { bar(M.pane, W, 2.7, long, mid, 0, y); bar(M.white, W + 0.4, 0.5, long, mid, 0, y - 0.5); bar(M.white, W + 0.4, 0.4, long, mid, 0, y + 2.7); for (let s = s0; s <= s1; s += 3) bar(M.white, W + 0.2, 2.7, 0.18, s, 0, y); }
+      else {
+        const side = b.style === 'rail' ? M.rust : b.style === 'foot' ? M.steel : M.stone; bar(side, W, thick, long, mid, 0, y); if (b.style !== 'foot') bar(b.style === 'rail' ? M.rust : M.road, W - 1, 0.06, long, mid, 0, y + thick);
+        for (const k of [-1, 1]) { const o = k * (W / 2 - 0.15); if (b.style === 'rail') bar(M.rust, 0.35, 1.1, long, mid, o, y + thick - 0.2); else if (b.style === 'foot') { bar(M.steel, 0.07, 0.07, long, mid, o, y + 1.6); for (let s = s0; s <= s1; s += 1.2) bar(M.steel, 0.05, 1.15, 0.05, s, o, y + 0.5); } else { bar(M.stone, 0.3, 0.75, long, mid, o, y + thick); bar(M.steel, 0.08, 0.08, long, mid, o, y + thick + 1.15); } }
+        if (b.style === 'road') for (const k of [-0.36, -0.12, 0.12, 0.36]) bar(M.steel, 0.45, 0.9, long, mid, k * W, y - 0.9);
+      }
+      const foot = (s) => { let low = Infinity; for (const o of [-W / 2, 0, W / 2]) low = Math.min(low, g.height(...at(s, o))); return low - 1; };
+      if (high) for (let s = s0 + 14; s < s1; s += 28) { let q = s; for (const d of [0, 6, -6, 11, -11]) if (Math.min(...[-W / 2, 0, W / 2].map((o) => g.distanceToRoute(...at(s + d, o), 12))) > 6) { q = s + d; break; } const f = foot(q); if (y - f < 2) continue; for (const o of [-0.34, 0.34]) { const [x, z] = at(q, o * W); put(M.stone, new THREE.CylinderGeometry(0.9, 1.1, y - f, 10).translate(x, (y + f) / 2, z)); } bar(M.stone, W, 1.5, 1.8, q, 0, y - 1.5); }
+      else for (const [s, k] of [[s0, -1], [s1, 1]]) {
+        const f = foot(s); if (b.style !== 'glass') bar(M.stone, W, y - f, 1.2, s + k * 0.6, 0, f); if (b.style !== 'glass') for (const o of [-1, 1]) for (let i = 0; i < 6 && g.distanceToRoute(...at(s + k * 0.8, o * (W / 2 + 0.5 + i)), 9) > 4.6; i++) bar(M.stone, 1, Math.max(0.4, (y + thick - f) * (1 - (i + 0.5) / 6)), 1.2, s + k * 0.8, o * (W / 2 + 0.5 + i), f); if (b.style === 'glass') continue;
+        // Earth behind the abutment, sloping to the land; short of the course wherever that comes near.
+        let run = 0; const land = (d) => g.height(...at(s + k * d)); while (run < 40 && y + thick - land(run) > run * 0.16 + 0.2 && Math.min(...[-W / 2 - 3, 0, W / 2 + 3].map((o) => g.distanceToRoute(...at(s + k * (run + 2), o), 12))) > 6) run += 2; if (run < 3) continue;
+        const p = [], uv = [], v = (d, o, h) => { const [x, z] = at(s + k * d, o); return [x, h, z]; }, T = y + thick, e = Math.max(land(run) - 0.2, T - run * 0.16 - 3), H = W / 2, q = (...c) => { for (const i of k > 0 ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]) p.push(...c[i]); };
+        const a0 = v(1, -H, T), a1 = v(1, H, T), b0 = v(run, -H, e), b1 = v(run, H, e), w = 6, c0 = v(1, -H - w, f), c1 = v(1, H + w, f), d0 = v(run, -H - 1, e - 2), d1 = v(run, H + 1, e - 2);
+        q(a0, a1, b1, b0); q(c0, a0, b0, d0); q(a1, c1, d1, b1); q(b0, b1, d1, d0); for (let i = 0; i < p.length; i += 3) uv.push((p[i] + p[i + 1] * 0.8) / 2.4, (p[i + 2] + p[i + 1] * 0.8) / 2.4);
+        const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.computeVertexNormals(); put(bank, geo);
+        if (b.style !== 'foot') { const m = Math.hypot(run - 1, T - e), lay = new THREE.BoxGeometry(W - 3, 0.12, m).rotateX(k * Math.atan2(T - e, run - 1)).rotateY(turn), [x, z] = at(s + k * (run + 1) / 2); put(M.road, lay.translate(x, (T + e) / 2 + 0.05, z)); }
+      }
+      this.tracks.add([-1, 1].map((k) => { const [x, z] = at(k * (high ? L / 2 : L / 2 + 18)); return { x, z }; }), W / 2 + 3);
+    }
+    for (const [m, list] of set) { const mesh = new THREE.Mesh(mergeGeometries(list), m); mesh.castShadow = mesh.receiveShadow = true; this.group.add(mesh); }
   }
 
   /** Docks and moored boats, wherever there really is water under them. */
@@ -402,7 +439,7 @@ export class World {
     for (const s of this.areas) this.addArea(map.areas.find((q) => q.pts === s.pts)); this.areas.push(...this.grounds);
     for (const l of map.lighthouses) this.addLighthouse(l);
     // The tower stands in for its own footprint.
-    this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => (b.hit(l.x, l.z) && (l.keepOff || bestBox(b.pts).area < 160)) || (l.keepOff && b.pts.every((p) => Math.hypot(p.x - l.x, p.z - l.z) < l.keepOff))));
+    this.map.buildings = this.map.buildings.filter((b) => !this.lighthouses.some((l) => l.covers?.some((s) => s.hit(b.pts.reduce((a, p) => a + p.x, 0) / b.pts.length, b.pts.reduce((a, p) => a + p.z, 0) / b.pts.length)) || (b.hit(l.x, l.z) && (l.keepOff || bestBox(b.pts).area < 160)) || (l.keepOff && b.pts.every((p) => Math.hypot(p.x - l.x, p.z - l.z) < l.keepOff))));
     // The bridge's own towers are mapped as buildings too.
     this.map.buildings = this.map.buildings.filter((b) => !this.ground.bridges?.some((k) => b.pts.some((p) => { const [s, o, l] = Ground.onDeck(k, p.x, p.z); return s > -5 && s < l + 5 && Math.abs(o) < k.half + 9; })));
     for (const r of map.roads) this.tracks.add(r.pts, r.width / 2);
@@ -427,11 +464,11 @@ export class World {
     this.setRaceDay(this.racing); // now that walls and water are known
   }
 
-  addLighthouse({ x, z, height, make, keepOff, base, lots, open }) {
-    if (this.ground.distanceToRoute(x, z, 1500) >= 1500) return;
+  addLighthouse({ x, z, height, make, keepOff, base, lots, open, reach = 1500, covers }) {
+    const r = this.route; let near = Infinity; for (let i = 0; i < r.n; i += 8) near = Math.min(near, Math.hypot(r.x[i] - x, r.z[i] - z)); if (near >= reach) return;
     // Map data gives a more exact spot for one that is already standing.
-    let spot = this.lighthouses.find((l) => Math.hypot(l.x - x, l.z - z) < 200);
-    if (!spot) this.lighthouses.push(spot = { tower: make?.() ?? makeLighthouse(height), keepOff, lots, open });
+    let spot = make ? null : this.lighthouses.find((l) => Math.hypot(l.x - x, l.z - z) < 200 && !l.covers);
+    if (!spot) this.lighthouses.push(spot = { tower: make?.() ?? makeLighthouse(height), keepOff, lots, open, reach, covers: covers?.map((p) => bounded({ kind: 'skyline', holes: null, pts: Array.from({ length: p.length / 2 }, (_, i) => ({ x: x + p[i * 2], z: z + p[i * 2 + 1] })) })) });
     spot.x = x; spot.z = z;
     spot.tower.position.set(x, this.ground.height(x, z), z); this.group.add(spot.tower);
     this.tracks.add([{ x, z }, { x: x + 0.1, z }], Math.min(36, spot.keepOff ?? 7)); // keeps plants off its base
@@ -905,6 +942,8 @@ export class World {
     this.camera.lookAt(p.x + fx * 30, y + 1.6 + this.pitch * Math.cos(this.aside) + Math.tan(this.tilt) * 30, p.z + fz * 30);
     this.growTufts(p.x, p.z); this.pace(dt);
     if ((this.listen = (this.listen ?? 0) - dt) < 0) { this.listen = 1.5; this.shore = this.nearWater(p.x, p.z); }
+    // Beyond the camera's reach a landmark is drawn nearer and smaller, which looks the same.
+    for (const l of this.lighthouses) if (l.reach > 1500) { const c = this.camera.position, h = l.home ??= l.tower.position.clone(), k = Math.min(1, 1500 / Math.hypot(h.x - c.x, h.z - c.z)); l.tower.position.copy(h).sub(c).multiplyScalar(k).add(c); l.tower.scale.setScalar(k); }
     // The shadow area travels with the runner, in whole steps so edges do not shimmer.
     const sx = Math.round((p.x + fx * 32) / 4) * 4, sz = Math.round((p.z + fz * 32) / 4) * 4, sy = Math.round(y / 4) * 4;
     this.sun.target.position.set(sx, sy, sz); this.sun.position.set(sx, sy, sz).addScaledVector(SUN, 120);
