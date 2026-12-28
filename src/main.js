@@ -168,6 +168,7 @@ async function connect(showAll) {
       },
       onStatus(state, kinds) {
         if (state === 'connecting') note('Connecting…');
+        if (state === 'retrying') note('No luck yet. Trying again…');
         if (state === 'reconnecting') note(`${name} dropped out. Reconnecting…`);
         if (state === 'lost') note(`${name} could not be reached. Connect again.`);
         if (state !== 'connected') return;
@@ -183,7 +184,11 @@ async function connect(showAll) {
     sensors[type] = link;
     if (source === type) note(`${name} connected. Start moving to see your pace.`);
   } catch (err) {
-    note(err.name === 'NotFoundError' ? 'No device chosen.' : `Could not connect. ${err.message}`);
+    const why = err.message ? ` Reason given: ${err.message}.`.replace('..', '.') : ' The browser gave no reason.';
+    if (err.stage === 'pick') {
+      note(err.name === 'NotFoundError' || /cancel/i.test(err.message) ? 'No device chosen.'
+        : `Could not get a device from the list.${why} Check that this browser is allowed to use Bluetooth in the iPad’s Settings, then try “${$('connectAll').textContent.trim()}”.`);
+    } else note(`Found the ${type}, but could not connect to it.${why} ${type === 'watch' ? 'Close Virtual Run on the watch, open it again, and retry from its pairing screen.' : 'Turn it off and on, then retry.'}`);
   }
   $('connect').disabled = $('connectAll').disabled = false;
 }

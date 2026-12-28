@@ -42,6 +42,20 @@ const PARSERS = [
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Some iPad browsers reject with plain text, a number or nothing instead of an Error. */
+export function reasonOf(e) {
+  const text = typeof e === 'string' || typeof e === 'number' ? `${e}` : e?.message || e?.localizedDescription || e?.error?.message || (typeof e?.error === 'string' ? e.error : '') || e?.name || '';
+  if (text) return text;
+  try { const j = JSON.stringify(e); return j && j !== '{}' && j !== 'null' ? j : ''; } catch { return ''; }
+}
+
+const failed = (stage, e) => Object.assign(new Error(reasonOf(e)), { name: e?.name || 'Error', stage });
+
+const limit = (promise, ms) => {
+  let t;
+  return Promise.race([promise, new Promise((_, no) => { t = setTimeout(() => no(new Error('no answer')), ms); })]).finally(() => clearTimeout(t));
+};
+
 export const bluetoothSupported = () => !!navigator.bluetooth;
 
 /**
@@ -53,11 +67,11 @@ export async function connectSensor({ type, showAll, onData, onStatus }) {
   const options = { optionalServices: wanted };
   if (showAll) options.acceptAllDevices = true;
   else options.filters = wanted.map((s) => ({ services: [s] }));
-  const device = await navigator.bluetooth.requestDevice(options);
+  const device = await navigator.bluetooth.requestDevice(options).catch((e) => { throw failed('pick', e); });
   let stopped = false;
 
   async function open() {
-    const server = await device.gatt.connect();
+    const server = await limit(device.gatt.connect(), 20000);
     const kinds = [];
     const subscribe = async (p) => {
       try {
@@ -95,14 +109,20 @@ export async function connectSensor({ type, showAll, onData, onStatus }) {
 
   onStatus('connecting', []);
   try {
-    const kinds = await open();
+    let kinds;
+    for (let tries = 1; !kinds; tries++) { // a first link to a watch often fails once
+      try { kinds = await open(); } catch (e) {
+        if (tries === 3) throw e;
+        onStatus('retrying', []); device.gatt.disconnect(); await wait(1200);
+      }
+    }
     if (!device.gatt.connected) throw new Error('The device disconnected during pairing.');
     device.addEventListener('gattserverdisconnected', reconnect);
     onStatus('connected', kinds);
   } catch (e) {
     stopped = true;
-    device.gatt.disconnect();
-    throw e;
+    try { device.gatt.disconnect(); } catch { /* already gone */ }
+    throw failed('link', e);
   }
   return {
     name: device.name || 'Bluetooth device',

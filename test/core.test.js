@@ -1,6 +1,6 @@
 import { findWater, seatRoute } from '../src/terrain.js';
 import { describe, expect, it } from 'vitest';
-import { parseHR, parseRSC, parseTreadmill } from '../src/sensors.js';
+import { parseHR, parseRSC, parseTreadmill, reasonOf } from '../src/sensors.js';
 import { buildLocal, buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from '../src/route.js';
 import { Run } from '../src/run.js';
 import { buildQuery, parseOSM } from '../src/osm.js';
@@ -143,5 +143,11 @@ describe('landmarks and golf', () => {
     ] }, (p) => ({ x: p.lon, z: p.lat }));
     expect(r.golf.map((s) => s.kind)).toEqual(['green', 'course']); expect(r.woods).toEqual([]); expect(r.buildings).toEqual([]);
     expect(r.lighthouses[0]).toEqual({ x: 3, z: 2, height: 33 }); expect(r.lighthouses.length).toBe(2);
+  });
+});
+
+describe('connection errors', () => {
+  it('explains errors whatever shape the browser sends', () => {
+    expect([new Error('a'), 'b', 3, { localizedDescription: 'c' }, { error: 'd' }, { code: 7 }, undefined, null, {}].map(reasonOf)).toEqual(['a', 'b', '3', 'c', 'd', '{"code":7}', '', '', '']);
   });
 });
