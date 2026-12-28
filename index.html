@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Virtual Run</title>
+<link rel="icon" href="data:,">
+</head>
+<body class="setup">
+<canvas id="view" aria-label="First-person view of the route"></canvas>
+
+<main id="setup">
+  <h1>Run a real route on your treadmill</h1>
+  <section>
+    <h2 id="routeName"></h2>
+    <p id="routeFacts"></p>
+    <div id="races" role="group" aria-label="Your races" hidden></div>
+    <div class="row">
+      <label class="button" for="file">Open race file or GPX</label>
+      <input id="file" type="file" class="hidden">
+      <button id="map" hidden>Load real buildings and roads</button>
+    </div>
+    <p id="routeNote" class="note" role="status">Open your race file, or a GPX exported from Garmin Connect or Strava.</p>
+  </section>
+  <section>
+    <h2>Speed comes from</h2>
+    <div class="segments" role="group" aria-label="Speed source">
+      <button data-source="watch">Garmin watch</button>
+      <button data-source="treadmill">Treadmill</button>
+      <button data-source="manual">Set by hand</button>
+    </div>
+    <p id="sourceHelp" class="note"></p>
+    <div class="row" id="connectRow">
+      <button id="connect">Connect</button>
+      <button id="connectAll" class="quiet">Not listed? Show all devices</button>
+    </div>
+    <p id="sensorNote" class="note" role="status"></p>
+  </section>
+  <section class="row options">
+    <label><input type="checkbox" id="metric"> Kilometres</label>
+    <label><input type="checkbox" id="steady"> Steady camera (no head bob)</label>
+  </section>
+  <button id="start" class="primary">Start run</button>
+</main>
+
+<div id="hud">
+  <div id="top">
+    <div class="stat big"><b id="pace"></b><span id="paceUnit"></span></div>
+    <div class="stat"><b id="dist"></b><span id="distUnit"></span></div>
+    <div class="stat" id="gapStat"><b id="gap"></b><span id="gapLabel"></span></div>
+    <div class="stat"><b id="time"></b><span>time</span></div>
+    <div class="stat" id="hrStat"><b id="hr"></b><span>bpm</span></div>
+    <div class="stat" id="cadStat"><b id="cad"></b><span>steps/min</span></div>
+  </div>
+  <div id="alert" role="status" hidden></div>
+  <div id="bottom">
+    <div id="incline"><span>Set incline</span><b id="grade"></b></div>
+    <div id="credit" hidden>Map data © OpenStreetMap contributors</div>
+    <div id="controls">
+      <span id="beltLabel">Treadmill shows</span>
+      <button id="slower" aria-label="Slower">−</button>
+      <output id="setSpeed"></output>
+      <button id="faster" aria-label="Faster">+</button>
+      <button id="match">Match</button>
+      <span class="gap"></span>
+      <button id="swap"></button>
+      <button id="full">Full screen</button>
+      <button id="pause">Pause</button>
+      <button id="end">End run</button>
+    </div>
+    <canvas id="profile" aria-hidden="true"></canvas>
+  </div>
+</div>
+
+<dialog id="done">
+  <h2 id="doneTitle"></h2>
+  <p id="doneFacts"></p>
+  <p class="note" id="doneNote"></p>
+  <button id="again" class="primary">Back to routes</button>
+</dialog>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

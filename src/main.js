@@ -1,0 +1,353 @@
+import '@fontsource/barlow-condensed/latin-500.css';
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/barlow-condensed/latin-700.css';
+import './style.css';
+import { buildRoute, parseGPX, parseRaces, raceRoute, sampleRoute } from './route.js';
+import { bluetoothSupported, connectSensor } from './sensors.js';
+import { fetchSurroundings, MAX_OSM_LENGTH } from './osm.js';
+import { Run } from './run.js';
+import { World } from './world.js';
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(`vr.${k}`)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(`vr.${k}`, JSON.stringify(v)); } catch { return false; } return true; },
+};
+const MI = { label: 'mi', speed: 'mph', metres: 1609.344 }, KM = { label: 'km', speed: 'km/h', metres: 1000 };
+
+// iPads report themselves as Macs, but Macs have no touch screen.
+const IOS = /iPad|iPhone/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+let unit = store.get('metric', false) ? KM : MI;
+let route, run, running = false, source = store.get('source', 'watch'), live = {};
+const sensors = {}, statusText = {};
+let world;
+try { world = new World($('view')); } catch {
+  document.body.textContent = 'This browser could not start 3D graphics. Turn on hardware acceleration, or try Chrome or Edge.';
+  throw new Error('WebGL unavailable');
+}
+
+const clock = (s) => {
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+};
+const pace = (mps) => (mps > 0.4 ? clock(Math.round(unit.metres / mps)) : '–:––');
+const toDisplay = (mps) => (mps * 3600) / unit.metres;
+const fromDisplay = (v) => (v * unit.metres) / 3600;
+
+/* ---------- setup ---------- */
+
+function showFacts() {
+  const climb = unit === MI ? `${Math.round(route.gain * 3.28084)} ft` : `${Math.round(route.gain)} m`;
+  $('routeName').textContent = route.name;
+  $('routeFacts').textContent = `${(route.length / unit.metres).toFixed(2)} ${unit.label}, ${route.hasElevation ? `${climb} of climbing` : 'no elevation in this file, so it runs flat'}`;
+}
+
+let races = [], raceIndex = -1;
+function showRaces(list) {
+  races = list.map((r) => { const p = r.points; return { ...r, metres: raceLength(p), total: p[p.length - 1][3] - p[0][3] }; }).sort((a, b) => a.metres - b.metres);
+  $('races').hidden = !races.length;
+  $('races').replaceChildren(...races.map((r, i) => {
+    const b = document.createElement('button'), n = document.createElement('span'), f = document.createElement('span');
+    n.textContent = `${r.name}, ${String(r.date).slice(0, 4)}`;
+    f.textContent = `${(r.metres / unit.metres).toFixed(1)} ${unit.label}, ${clock(r.total)}`;
+    b.append(n, f); b.setAttribute('aria-pressed', i === raceIndex);
+    b.onclick = () => pickRace(i);
+    return b;
+  }));
+}
+function raceLength(p) {
+  let m = 0;
+  for (let i = 1; i < p.length; i++) m += Math.hypot(p[i][0] - p[i - 1][0], (p[i][1] - p[i - 1][1]) * Math.cos(p[i][0] * Math.PI / 180)) * 111195;
+  return m;
+}
+function pickRace(i) {
+  try {
+    setRoute(raceRoute(races[i]));
+    $('routeNote').textContent = `You race your own ${clock(route.ghost?.total ?? 0)}, shown as an orange runner. Loading real buildings sends the course to OpenStreetMap’s public server.`;
+    markRace(i);
+  } catch (err) { $('routeNote').textContent = err.message; }
+}
+function markRace(i) {
+  raceIndex = i; store.set('race', i);
+  [...$('races').children].forEach((b, k) => b.setAttribute('aria-pressed', k === i));
+}
+
+function setRoute(r) {
+  world.load(r, unit); // first, so a bad file leaves the current route in place
+  route = r;
+  showFacts();
+  $('map').hidden = !r.geo; $('map').disabled = false;
+}
+
+$('file').onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    if (text.trimStart().startsWith('{')) {
+      const list = parseRaces(text);
+      raceIndex = -1; showRaces(list); pickRace(0);
+      if (!store.set('races', list)) $('routeNote').textContent = 'Races loaded, but this browser would not save them, so open the file again next time.';
+      e.target.value = '';
+      return;
+    }
+    setRoute(buildRoute(parseGPX(text))); markRace(-1);
+    $('routeNote').textContent = 'Route loaded. Loading real surroundings sends its coordinates to OpenStreetMap’s public server.';
+  } catch (err) { $('routeNote').textContent = err.message; }
+  e.target.value = '';
+};
+
+$('map').onclick = async () => {
+  const target = route;
+  if (target.length > MAX_OSM_LENGTH) { $('routeNote').textContent = 'This route is too long to load real surroundings (limit 35 km). It still runs with generated scenery.'; return; }
+  $('map').disabled = true;
+  $('routeNote').textContent = 'Loading buildings and roads. This can take up to a minute.';
+  try {
+    const map = await fetchSurroundings(target);
+    if (route !== target) return;
+    world.setMap(map); target.map = map;
+    $('routeNote').textContent = `Added ${map.buildings.length} buildings and ${map.roads.length} roads. Map data © OpenStreetMap contributors.`;
+  } catch (err) {
+    if (route !== target) return;
+    $('map').disabled = false;
+    $('routeNote').textContent = `Could not load the surroundings (${err.message}). Try again, or run with generated scenery.`;
+  }
+};
+
+const HELP = {
+  watch: 'On the watch, open the Virtual Run activity and leave it on the pairing screen. Then connect here.',
+  treadmill: 'For treadmills with Bluetooth (FTMS). Speed comes straight from the belt.',
+  manual: 'Match the speed on your treadmill with the + and − buttons.',
+};
+
+function setSource(s) {
+  source = s; store.set('source', s);
+  for (const b of document.querySelectorAll('[data-source]')) b.setAttribute('aria-pressed', b.dataset.source === s);
+  $('sourceHelp').textContent = HELP[s];
+  $('connectRow').hidden = s === 'manual' || !bluetoothSupported();
+  $('connect').textContent = sensors[s] ? 'Connect a different device' : 'Connect';
+  $('sensorNote').textContent = s === 'manual' ? '' : bluetoothSupported() ? statusText[s] ?? ''
+    : IOS ? 'Safari cannot reach your watch. Install the free Bluefy browser from the App Store and open this same address in it.'
+      : 'This browser has no Bluetooth access. Use Chrome or Edge on a computer or Android device.';
+  if (run && run.source !== s) {
+    run.source = s;
+    // Carry on at the current pace, or the last hand-set speed if the signal has already died.
+    if (s === 'manual') run.manualSpeed = run.speed > 0.5 ? fromDisplay(limit(toDisplay(run.speed))) : store.get('manualSpeed', fromDisplay(unit === MI ? 6 : 10));
+  }
+  syncControls();
+}
+for (const b of document.querySelectorAll('[data-source]')) b.onclick = () => setSource(b.dataset.source);
+
+async function connect(showAll) {
+  const type = source;
+  const note = (t) => { statusText[type] = t; if (source === type) $('sensorNote').textContent = t; };
+  $('connect').disabled = $('connectAll').disabled = true;
+  try {
+    let name = 'Device';
+    const link = await connectSensor({
+      type, showAll,
+      onData(s) {
+        const now = performance.now();
+        if (s.speed !== undefined) run?.reading(type, s.speed, now), live[type] = { v: s.speed, at: now };
+        if (s.hr !== undefined) live.hr = { v: s.hr, at: now };
+        if (s.cadence !== undefined) live.cadence = { v: s.cadence, at: now };
+      },
+      onStatus(state, kinds) {
+        if (state === 'connecting') note('Connecting…');
+        if (state === 'reconnecting') note(`${name} dropped out. Reconnecting…`);
+        if (state === 'lost') note(`${name} could not be reached. Connect again.`);
+        if (state !== 'connected') return;
+        if (type === 'watch' && !kinds.includes('pace')) {
+          setSource('manual');
+          $('sensorNote').textContent = 'The watch is sending heart rate only, not pace, so speed is set by hand. To retry, restart Virtual Run on the watch and connect again.';
+          statusText.watch = 'Connected for heart rate only.';
+        } else note(`${name} connected.`);
+      },
+    });
+    name = link.name;
+    sensors[type]?.disconnect();
+    sensors[type] = link;
+    if (source === type) note(`${name} connected. Start moving to see your pace.`);
+  } catch (err) {
+    note(err.name === 'NotFoundError' ? 'No device chosen.' : `Could not connect. ${err.message}`);
+  }
+  $('connect').disabled = $('connectAll').disabled = false;
+}
+$('connect').onclick = () => connect(false);
+$('connectAll').onclick = () => connect(true);
+
+$('metric').checked = unit === KM;
+$('metric').onchange = (e) => {
+  unit = e.target.checked ? KM : MI; store.set('metric', e.target.checked);
+  showFacts(); showRaces(races);
+  world.load(route, unit);
+  if (route.map) world.setMap(route.map);
+};
+$('steady').checked = store.get('steady', matchMedia('(prefers-reduced-motion: reduce)').matches);
+$('steady').onchange = (e) => { store.set('steady', e.target.checked); world.motion = !e.target.checked; };
+world.motion = !$('steady').checked;
+
+/* ---------- running ---------- */
+
+let wakeLock;
+const keepAwake = async () => { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not critical */ } };
+document.addEventListener('visibilitychange', () => { if (running && !document.hidden) keepAwake(); });
+
+$('start').onclick = () => {
+  run = new Run(route.length);
+  run.source = source; run.calibration = store.get('calibration', 1);
+  run.manualSpeed = source === 'manual' ? store.get('manualSpeed', fromDisplay(unit === MI ? 6 : 10)) : 0;
+  $('credit').hidden = !route.map;
+  belt = null; $('full').hidden = !document.fullscreenEnabled;
+  running = true; shownGrade = null; world.look = null;
+  document.body.classList.remove('setup');
+  $('pause').textContent = 'Pause';
+  syncControls(); layout(); keepAwake();
+};
+
+function finish() {
+  running = false; wakeLock?.release(); wakeLock = null;
+  if (document.fullscreenElement) document.exitFullscreen();
+  $('doneTitle').textContent = run.finished ? 'Route finished' : 'Run ended';
+  $('doneFacts').textContent = `${(run.distance / unit.metres).toFixed(2)} ${unit.label} in ${clock(run.time)}, averaging ${pace(run.time ? run.distance / run.time : 0)} per ${unit === MI ? 'mile' : 'km'}`;
+  if (run.finished && route.ghost) {
+    const gap = Math.round(route.ghost.total - run.time);
+    $('doneFacts').textContent += gap ? `. That is ${clock(Math.abs(gap))} ${gap > 0 ? 'faster' : 'slower'} than your recorded ${clock(route.ghost.total)}.` : '. You matched your recorded time exactly.';
+  }
+  $('doneNote').textContent = run.source === 'watch' ? 'Now stop and save the activity on your watch. That is the copy that syncs to Garmin Connect.' : 'This run is not saved here. If your watch is recording, save it there.';
+  $('done').showModal();
+}
+$('end').onclick = finish;
+$('again').onclick = () => $('done').close();
+$('done').onclose = () => { run = null; document.body.classList.add('setup'); setSource(source); };
+$('pause').onclick = () => { run.paused = !run.paused; $('pause').textContent = run.paused ? 'Resume' : 'Pause'; };
+$('full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
+
+let belt = null; // treadmill display speed being entered in watch mode, in display units
+const limit = (v) => Math.max(0, Math.min(unit === MI ? 15 : 24, Math.round(v * 10) / 10));
+function nudge(by) {
+  if (!running || run.source === 'treadmill') return;
+  if (run.source === 'watch') belt = limit((belt ?? toDisplay(run.speed)) + (belt === null ? 0 : by));
+  else {
+    run.manualSpeed = fromDisplay(limit(toDisplay(run.manualSpeed) + by));
+    if (run.manualSpeed) store.set('manualSpeed', run.manualSpeed);
+  }
+  syncControls();
+}
+$('slower').onclick = () => nudge(-0.1);
+$('faster').onclick = () => nudge(0.1);
+addEventListener('keydown', (e) => {
+  if (!running || e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { nudge(e.key === 'ArrowUp' ? 0.1 : -0.1); e.preventDefault(); }
+  if (e.key === ' ' && e.target.tagName !== 'BUTTON') { $('pause').click(); e.preventDefault(); }
+});
+
+function syncControls() {
+  if (!run) return;
+  const manual = run.source === 'manual', watch = run.source === 'watch';
+  $('slower').hidden = $('faster').hidden = $('setSpeed').hidden = !manual && !watch;
+  $('beltLabel').hidden = $('match').hidden = !watch;
+  $('swap').hidden = manual && !sensors.watch;
+  $('swap').textContent = manual ? 'Use watch' : 'Set by hand';
+  const v = manual ? toDisplay(run.manualSpeed) : belt;
+  $('setSpeed').textContent = `${v === null ? '–.–' : v.toFixed(1)} ${unit.speed}`;
+}
+
+// Wrist pace drifts on a treadmill, so scale it to what the belt really does.
+let flash = null;
+$('match').onclick = () => {
+  const ok = belt !== null && run.matchTo(fromDisplay(belt), performance.now());
+  if (ok) store.set('calibration', run.calibration);
+  flash = { until: performance.now() + 4000, text: ok ? `Watch speed adjusted ${run.calibration >= 1 ? '+' : '−'}${Math.abs((run.calibration - 1) * 100).toFixed(0)}%` : 'Set the speed your treadmill shows, then tap Match while running' };
+  syncControls();
+};
+// Change speed source mid-run without losing distance.
+$('swap').onclick = () => setSource(run.source === 'manual' ? 'watch' : 'manual');
+
+let shownGrade = null, gradeAt = 0;
+function updateHud(now) {
+  $('pace').textContent = pace(run.speed); $('paceUnit').textContent = `/${unit.label}`;
+  $('dist').textContent = (run.distance / unit.metres).toFixed(2);
+  $('distUnit').textContent = `of ${(route.length / unit.metres).toFixed(2)} ${unit.label}`;
+  $('time').textContent = clock(run.time);
+  $('gapStat').hidden = !route.ghost;
+  if (route.ghost) {
+    const gap = Math.round(route.ghost.timeAt(run.distance) - run.time);
+    $('gap').textContent = clock(Math.abs(gap)); $('gapLabel').textContent = gap < 0 ? 'behind' : 'ahead';
+    $('gapStat').classList.toggle('behind', gap < 0);
+  }
+  for (const [k, id] of [['hr', 'hr'], ['cadence', 'cad']]) {
+    const fresh = live[k] && now - live[k].at < 6000 && live[k].v > 0;
+    $(`${id}Stat`).hidden = !fresh;
+    if (fresh) $(id).textContent = live[k].v;
+  }
+  // Half-percent steps, looking ahead a little, and never changing more than every 10 s.
+  const g = Math.max(0, Math.min(15, Math.round(route.grade(run.distance + 10, 60) * 2) / 2));
+  if (shownGrade === null || (g !== shownGrade && now - gradeAt > 10000)) {
+    gradeAt = shownGrade === null ? -Infinity : now; shownGrade = g;
+    $('grade').textContent = `${g.toFixed(1)}%`;
+  }
+  $('incline').classList.toggle('changed', now - gradeAt < 4000);
+  $('incline').hidden = !route.hasElevation;
+  if (flash && now > flash.until) flash = null;
+  const text = run.paused ? 'Paused' : flash?.text
+    ?? (run.signalLost(now) ? (sensors[run.source] ? (run.distance ? 'Signal lost. Waiting for your pace.' : 'Waiting for pace. Start the activity on your device.') : 'No sensor connected. Tap Set by hand, or end the run to connect one.') : null);
+  $('alert').hidden = !text;
+  if (text && $('alert').textContent !== text) $('alert').textContent = text;
+  drawProfile();
+}
+
+function drawProfile() {
+  const c = $('profile'), k = Math.min(devicePixelRatio, 2), W = c.clientWidth, H = c.clientHeight, g = c.getContext('2d');
+  if (c.width !== Math.round(W * k)) { c.width = Math.round(W * k); c.height = Math.round(H * k); }
+  g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
+  let lo = Infinity, hi = -Infinity;
+  for (const y of route.y) { lo = Math.min(lo, y); hi = Math.max(hi, y); }
+  const span = Math.max(hi - lo, 25), Y = (d) => H - 12 - ((route.at(Math.min(d, route.length - 0.01)).y - lo) / span) * (H - 34);
+  const path = (to) => {
+    g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x <= to; x += 3) g.lineTo(x, Y((x / W) * route.length));
+    g.lineTo(to, Y((to / W) * route.length)); g.lineTo(to, H); g.fill();
+  };
+  g.fillStyle = 'rgb(183 200 204 / .32)'; path(W);
+  const x = (run.distance / route.length) * W;
+  g.fillStyle = '#ff8a4c'; path(x);
+  if (route.ghost) { // recorded runner: hollow marker
+    const gd = route.ghost.distanceAt(run.time), gx = (gd / route.length) * W;
+    g.strokeStyle = '#ff8a4c'; g.lineWidth = 3; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, gx)), Y(gd), 8, 0, 7); g.stroke();
+  }
+  g.fillStyle = '#f4f1e8'; g.beginPath(); g.arc(Math.max(9, Math.min(W - 9, x)), Y(run.distance), 8, 0, 7); g.fill();
+}
+
+function layout() { world.resize(innerWidth, innerHeight); }
+addEventListener('resize', layout);
+
+let last = performance.now(), idle = 0;
+function frame(now) {
+  // Cap the step so a hidden tab does not leap forward in one frame.
+  const dt = Math.min(1, Math.max(0, (now - last) / 1000)); last = now;
+  if (running) {
+    run.tick(dt, now);
+    const cad = live.cadence && now - live.cadence.at < 6000 ? live.cadence.v : 0;
+    world.placeGhost(route.ghost ? route.ghost.distanceAt(run.time) : null, run.time);
+    world.render(run.distance, run.paused ? 0 : run.speed, cad, dt);
+    updateHud(now);
+    if (run.finished) finish();
+  } else if (!run) {
+    // Slow drift along the route behind the setup panel.
+    if (world.motion) idle = (idle + dt * 1.2) % route.length;
+    world.placeGhost(null);
+    world.render(idle, 0, 0, dt, 12);
+  }
+  requestAnimationFrame(frame);
+}
+
+document.fonts.load('700 104px "Barlow Condensed"').catch(() => {}).then(() => {
+  setRoute(sampleRoute()); setSource(source); layout();
+  const last = store.get('race', -1);
+  try { showRaces(store.get('races', [])); } catch { races = []; $('races').hidden = true; }
+  if (races[last]) pickRace(last);
+  requestAnimationFrame(frame);
+});
